@@ -1,0 +1,61 @@
+#!/usr/bin/env sh
+set -eu
+
+script_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+project_dir=$(CDPATH= cd -- "$script_dir/.." && pwd)
+
+usage() {
+  cat <<'EOF'
+Usage: ./examples/run <example-name>
+
+Examples:
+  basic-server
+  routing-and-url-for
+  middleware-and-errors
+  client-request
+  streaming-response
+  streaming-upload
+  static-files
+  tls-and-http3
+  websocket-echo
+  combined-app
+  html-htmx-bulma
+  html-datastar-sse
+  html-websocket-bulma
+  managed-execution
+
+Run from the project root, or from anywhere using the full path to examples/run.
+EOF
+}
+
+if [ "$#" -ne 1 ]; then
+  usage
+  exit 2
+fi
+
+case "$1" in
+  -h|--help|help|list)
+    usage
+    exit 0
+    ;;
+esac
+
+example="$1"
+script="$script_dir/$example.lisp"
+
+if [ ! -f "$script" ]; then
+  printf 'Unknown example: %s\n\n' "$example" >&2
+  usage >&2
+  exit 2
+fi
+
+if [ ! -e "$project_dir/lib/debug/libhttp_bridge.dylib" ] && \
+   [ ! -e "$project_dir/lib/release/libhttp_bridge.dylib" ] && \
+   [ ! -e "$project_dir/lib/debug/libhttp_bridge.so" ] && \
+   [ ! -e "$project_dir/lib/release/libhttp_bridge.so" ]; then
+  printf 'Building Rust HTTP bridge...\n'
+  cargo build --manifest-path "$project_dir/crates/Cargo.toml" -p http_bridge
+fi
+
+cd "$project_dir"
+exec sbcl --script "$script"

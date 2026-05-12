@@ -1,0 +1,25 @@
+[package]
+name = "http_bridge"
+version = "0.1.0"
+edition = "2024"
+build = "build.rs"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+axum.workspace = true
+axum-server.workspace = true
+bytes.workspace = true
+futures-util.workspace = true
+h3.workspace = true
+h3-quinn.workspace = true
+http-body-util.workspace = true
+http_client = { path = "../http_client" }
+http_server = { path = "../http_server" }
+quinn.workspace = true
+reqwest.workspace = true
+rustls.workspace = true
+rustls-pemfile.workspace = true
+tokio.workspace = true
+tracing.workspace = true

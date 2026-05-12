@@ -1,0 +1,424 @@
+;;;; Live integration smoke checks for the local HTTP Lisp bridge.
+
+(in-package #:http-lisp-tests)
+
+(defun project-root ()
+  (asdf:system-source-directory :axum_cl))
+
+(defun project-path (relative-path)
+  (merge-pathnames relative-path (project-root)))
+
+(defun smoke-check (name condition &optional detail)
+  (unless condition
+    (error "Smoke check ~A failed~@[ (~A)~]." name detail))
+  (format t "~&~A=ok~%" name))
+
+(defun byte-vector-to-string (vector)
+  (coerce (loop for octet across vector collect (code-char octet)) 'string))
+
+(defun ensure-test-tls-files ()
+  (let* ((directory (project-path "tests/tmp/"))
+         (cert-path (merge-pathnames "http-lisp-cert.pem" directory))
+         (key-path (merge-pathnames "http-lisp-key.pem" directory)))
+    (uiop:ensure-all-directories-exist (list directory))
+    (unless (and (probe-file cert-path) (probe-file key-path))
+      (uiop:run-program
+       (list "openssl" "req" "-x509" "-newkey" "rsa:2048" "-nodes"
+             "-keyout" (namestring key-path)
+             "-out" (namestring cert-path)
+             "-days" "1"
+             "-subj" "/CN=localhost")
+       :output :string
+       :error-output :string))
+    (values (namestring cert-path) (namestring key-path))))
+
+(defun stream-string (stream-id &key (timeout-ms 5000))
+  (with-output-to-string (out)
+    (loop for chunk = (stream-wait stream-id :timeout-ms timeout-ms)
+          do (cond
+               ((null chunk) (error "Timed out waiting for stream ~A." stream-id))
+               ((eq chunk :end) (return))
+               ((eq chunk :cancelled) (error "Stream ~A was cancelled." stream-id))
+               ((typep chunk '(vector (unsigned-byte 8)))
+                (write-string (byte-vector-to-string chunk) out))
+               (t (error "Unexpected stream chunk ~S." chunk))))))
+
+(defun body-string (body)
+  (cond
+    ((null body) "")
+    ((stringp body) body)
+    ((typep body '(vector (unsigned-byte 8))) (byte-vector-to-string body))
+    ((http-lisp::stream-body-p body)
+     (stream-string (http-lisp::stream-body-stream-id body)))
+    (t (princ-to-string body))))
+
+(defun response-body-string (response)
+  (body-string (gethash :body response)))
+
+(defun make-headers (&rest pairs)
+  (let ((headers (make-hash-table :test 'equal)))
+    (loop for (name value) on pairs by #'cddr
+          do (setf (gethash (string-downcase (string name)) headers) value))
+    headers))
+
+(defun make-dispatcher (server)
+  (let ((stopped nil)
+        (error nil))
+    (values
+     (bt:make-thread
+      (lambda ()
+        (loop until stopped
+              do (handler-case
+                     (handle-next-request server :timeout-ms 100)
+                   (condition (condition)
+                     (setf error condition)
+                     (setf stopped t)))))
+      :name "http-lisp-smoke-dispatcher")
+     (lambda ()
+       (setf stopped t))
+     (lambda () error))))
+
+(defun join-dispatcher (thread stop-fn error-fn)
+  (funcall stop-fn)
+  (bt:join-thread thread)
+  (let ((error (funcall error-fn)))
+    (when error
+      (error error))))
+
+(defun request-url (port path)
+  (format nil "http://127.0.0.1:~A~A" port path))
+
+(defun await-response (client method url &key body (response-body-mode :buffer))
+  (client-request-start client method url :body body :response-body-mode response-body-mode :timeout-ms 5000)
+  (wait-completion client :timeout-ms 5000))
+
+(defun run-http1-smoke ()
+  (let* ((port 39080)
+         (server nil)
+         (client nil)
+         (dispatcher nil)
+         (stop-dispatcher nil)
+         (dispatcher-error nil))
+    (unwind-protect
+         (progn
+           (setf server
+                  (start-server
+                   :bind (format nil "127.0.0.1:~A" port)
+                   :auto-dispatch nil
+                   :stream-request-bodies t
+                  :routes
+                  (list
+                   (route :get "/hello"
+                          (lambda (request)
+                            (declare (ignore request))
+                            (make-response :body "hello"))
+                          :name :hello)
+                   (route :post "/upload"
+                          (lambda (request)
+                            (make-response :body (format nil "upload:~A"
+                                                         (body-string (request-body request)))))
+                          :name :upload)
+                   (route :get "/download"
+                          (lambda (request)
+                            (declare (ignore request))
+                            (let ((stream-id (make-http-stream)))
+                              (bt:make-thread
+                               (lambda ()
+                                 (stream-write stream-id "x")
+                                 (stream-write stream-id "y")
+                                 (stream-finish stream-id))
+                               :name "http-lisp-smoke-response-stream")
+                              (make-response :body (stream-body stream-id))))
+                          :name :download))))
+           (multiple-value-setq (dispatcher stop-dispatcher dispatcher-error)
+             (make-dispatcher server))
+           (setf client (make-client))
+           (sleep 0.2)
+           (let ((response (await-response client :get (request-url port "/hello"))))
+             (smoke-check "http1-status" (= (gethash :status response) 200))
+             (smoke-check "http1-body" (string= (response-body-string response) "hello")))
+           (let ((response (await-response client :post (request-url port "/upload") :body "hi!")))
+             (smoke-check "request-stream" (string= (response-body-string response) "upload:hi!")))
+           (let ((response (await-response client :get (request-url port "/download") :response-body-mode :stream)))
+             (smoke-check "response-stream" (string= (response-body-string response) "xy"))))
+      (when client
+        (free-client client))
+      (when dispatcher
+        (join-dispatcher dispatcher stop-dispatcher dispatcher-error))
+      (when server
+        (stop-server server)
+        (free-server server)))))
+
+(defun run-https-smoke (cert-path key-path)
+  (let* ((port 39443)
+         (server nil)
+         (dispatcher nil)
+         (stop-dispatcher nil)
+         (dispatcher-error nil))
+    (unwind-protect
+         (progn
+           (setf server
+                  (start-server
+                   :bind (format nil "127.0.0.1:~A" port)
+                   :auto-dispatch nil
+                   :tls-cert-path cert-path
+                  :tls-key-path key-path
+                  :routes
+                  (list
+                   (route :get "/tls"
+                          (lambda (request)
+                            (declare (ignore request))
+                            (make-response :body "tls-ok"))
+                          :name :tls))))
+           (multiple-value-setq (dispatcher stop-dispatcher dispatcher-error)
+             (make-dispatcher server))
+           (sleep 0.2)
+           (let ((body (uiop:run-program
+                        (list "curl" "-ksS" "--max-time" "5"
+                              (format nil "https://127.0.0.1:~A/tls" port))
+                        :output :string
+                        :error-output :string)))
+             (smoke-check "https" (string= body "tls-ok") body)))
+      (when dispatcher
+        (join-dispatcher dispatcher stop-dispatcher dispatcher-error))
+      (when server
+        (stop-server server)
+        (free-server server)))))
+
+(defun run-http3-smoke (cert-path key-path)
+  (let* ((port 39444)
+         (server nil)
+         (dispatcher nil)
+         (stop-dispatcher nil)
+         (dispatcher-error nil))
+    (unwind-protect
+         (progn
+           (setf server
+                  (start-server
+                   :bind (format nil "127.0.0.1:~A" port)
+                   :auto-dispatch nil
+                   :tls-cert-path cert-path
+                  :tls-key-path key-path
+                  :enable-http3 t
+                  :routes
+                  (list
+                   (route :get "/h3"
+                          (lambda (request)
+                            (declare (ignore request))
+                            (make-response :body "h3-ok"))
+                          :name :h3))))
+           (multiple-value-setq (dispatcher stop-dispatcher dispatcher-error)
+             (make-dispatcher server))
+           (sleep 0.3)
+           (let* ((manifest (namestring (project-path "tests/support/h3-smoke-client/Cargo.toml")))
+                  (url (format nil "https://127.0.0.1:~A/h3" port))
+                  (output (uiop:run-program
+                           (list "cargo" "run" "--quiet" "--manifest-path" manifest "--" url)
+                           :output :string
+                           :error-output :string)))
+             (smoke-check "http3"
+                          (search "status=200 path=/h3 body=h3-ok" output)
+                          output)))
+      (when dispatcher
+        (join-dispatcher dispatcher stop-dispatcher dispatcher-error))
+      (when server
+        (stop-server server)
+        (free-server server)))))
+
+(defun run-websocket-smoke ()
+  (let* ((port 39081)
+         (server nil)
+         (dispatcher nil)
+         (stop-dispatcher nil)
+         (dispatcher-error nil))
+    (unwind-protect
+         (progn
+           (setf server
+                  (start-server
+                   :bind (format nil "127.0.0.1:~A" port)
+                   :auto-dispatch nil
+                   :routes
+                  (list
+                   (route :get "/ws"
+                          (lambda (request)
+                            (let ((websocket (request-websocket request)))
+                              (bt:make-thread
+                               (lambda ()
+                                 (let ((message (websocket-wait websocket :timeout-ms 5000)))
+                                   (when (and message (eq (getf message :kind) :text))
+                                     (websocket-send-text websocket (format nil "echo:~A" (getf message :data)))
+                                     (websocket-close websocket))))
+                               :name "http-lisp-smoke-websocket")
+                              (accept-websocket request)))
+                          :name :websocket))))
+           (multiple-value-setq (dispatcher stop-dispatcher dispatcher-error)
+             (make-dispatcher server))
+           (sleep 0.2)
+           (let* ((manifest (namestring (project-path "tests/support/ws-smoke-client/Cargo.toml")))
+                  (url (format nil "ws://127.0.0.1:~A/ws" port))
+                  (output (uiop:run-program
+                           (list "cargo" "run" "--quiet" "--manifest-path" manifest "--" url)
+                           :output :string
+                           :error-output :string)))
+             (smoke-check "websocket"
+                          (search "text=echo:hi" output)
+                          output)))
+      (when dispatcher
+        (join-dispatcher dispatcher stop-dispatcher dispatcher-error))
+      (when server
+        (stop-server server)
+         (free-server server)))))
+
+(defun sse-patch-event (html)
+  (format nil "event: datastar-patch-elements~%data: elements ~A~%~%" html))
+
+(defun run-sse-smoke ()
+  (let* ((port 39082)
+         (server nil)
+         (dispatcher nil)
+         (stop-dispatcher nil)
+         (dispatcher-error nil))
+    (unwind-protect
+         (progn
+           (setf server
+                 (start-server
+                  :bind (format nil "127.0.0.1:~A" port)
+                  :auto-dispatch nil
+                  :routes
+                  (list
+                   (route :get "/events"
+                          (lambda (request)
+                            (declare (ignore request))
+                            (let ((stream-id (make-http-stream)))
+                              (bt:make-thread
+                               (lambda ()
+                                 (dotimes (index 3)
+                                   (stream-write stream-id
+                                                 (sse-patch-event
+                                                  (format nil "<div id=\"tick\">tick-~A</div>" index)))
+                                   (sleep 0.05))
+                                 (stream-finish stream-id))
+                               :name "http-lisp-smoke-sse")
+                              (make-response
+                               :headers (make-headers "content-type" "text/event-stream"
+                                                      "cache-control" "no-cache")
+                               :body (stream-body stream-id))))
+                          :name :events))))
+           (multiple-value-setq (dispatcher stop-dispatcher dispatcher-error)
+             (make-dispatcher server))
+           (sleep 0.2)
+           (let ((output (uiop:run-program
+                          (list "curl" "-sS" "-N" "-D" "-" "--max-time" "5"
+                                (request-url port "/events"))
+                          :output :string
+                          :error-output :string)))
+             (smoke-check "sse-content-type"
+                          (search "content-type: text/event-stream" (string-downcase output))
+                          output)
+             (smoke-check "sse-event-frames"
+                          (and (search "event: datastar-patch-elements" output)
+                               (search "data: elements <div id=\"tick\">tick-0</div>" output)
+                               (search "data: elements <div id=\"tick\">tick-2</div>" output))
+                          output)))
+      (when dispatcher
+        (join-dispatcher dispatcher stop-dispatcher dispatcher-error))
+      (when server
+        (stop-server server)
+        (free-server server)))))
+
+(defun run-managed-execution-smoke ()
+  (let* ((port 39083)
+         (server nil)
+         (parallel-client nil)
+         (deferred-client nil)
+         (fast-client nil))
+    (unwind-protect
+         (progn
+           (setf server
+                 (start-server
+                  :bind (format nil "127.0.0.1:~A" port)
+                  :dispatch-workers 1
+                  :application-workers 2
+                  :blocking-workers 2
+                  :routes
+                  (list
+                   (route :get "/parallel"
+                          (lambda (request)
+                            (declare (ignore request))
+                            (let ((future (lparallel:future
+                                            (sleep 0.1)
+                                            "future"))
+                                  (task (run-application-task
+                                         (lambda ()
+                                           (sleep 0.1)
+                                           "task"))))
+                              (make-response
+                               :body (format nil "~A/~A"
+                                             (lparallel:force future)
+                                             (await-task task)))))
+                          :name :parallel)
+                   (route :get "/deferred"
+                          (lambda (request)
+                            (respond-later
+                             request
+                             (lambda ()
+                               (sleep 1.0)
+                               (make-response :body "deferred"))))
+                          :name :deferred)
+                   (route :get "/fast"
+                          (lambda (request)
+                            (declare (ignore request))
+                            (make-response :body "fast"))
+                          :name :fast))))
+           (sleep 0.2)
+           (setf parallel-client (make-client))
+           (let ((response (await-response parallel-client :get (request-url port "/parallel"))))
+             (smoke-check "managed-application-kernel"
+                          (string= (response-body-string response) "future/task")))
+           (setf deferred-client (make-client)
+                 fast-client (make-client))
+           (client-request-start deferred-client :get (request-url port "/deferred") :timeout-ms 5000)
+           (sleep 0.1)
+           (client-request-start fast-client :get (request-url port "/fast") :timeout-ms 1000)
+           (let ((fast-response (wait-completion fast-client :timeout-ms 500)))
+             (smoke-check "managed-deferred-dispatch-free"
+                          (and fast-response
+                               (string= (response-body-string fast-response) "fast"))))
+           (let ((deferred-response (wait-completion deferred-client :timeout-ms 3000)))
+             (smoke-check "managed-deferred-response"
+                          (and deferred-response
+                               (string= (response-body-string deferred-response) "deferred")))))
+      (when parallel-client
+        (free-client parallel-client))
+      (when deferred-client
+        (free-client deferred-client))
+      (when fast-client
+        (free-client fast-client))
+      (when server
+        (stop-server server)
+        (free-server server)))))
+
+(defun run-central-shutdown-smoke ()
+  (let* ((script (namestring (project-path "examples/basic-server.lisp")))
+         (command (format nil "sbcl --script '~A' & pid=$!; sleep 2; kill -INT \"$pid\"; wait \"$pid\"; rc=$?; test \"$rc\" -eq 130" script))
+         (output (uiop:run-program
+                  (list "/bin/sh" "-c" command)
+                  :output :string
+                  :error-output :output)))
+    (smoke-check "central-shutdown"
+                 (and (search "Interrupt received; gracefully shutting down HTTP servers" output)
+                      (not (search "Unhandled" output))
+                      (not (search "CORRUPTION" output)))
+                 output)))
+
+(defun run-smoke ()
+  (check-http-abi)
+  (multiple-value-bind (cert-path key-path) (ensure-test-tls-files)
+    (run-http1-smoke)
+    (run-https-smoke cert-path key-path)
+    (run-http3-smoke cert-path key-path)
+    (run-sse-smoke)
+    (run-managed-execution-smoke)
+    (run-websocket-smoke)
+    (run-central-shutdown-smoke))
+  (format t "~&live-smoke=ok~%"))
