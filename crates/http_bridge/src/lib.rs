@@ -22,6 +22,7 @@ use axum::routing::any;
 use axum_server::tls_rustls::RustlsConfig;
 use futures_util::{SinkExt, StreamExt, stream};
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
+use serde_json::{Map as JsonMap, Number as JsonNumber, Value as JsonValue};
 use tokio::net::TcpListener;
 use tokio::runtime::{Builder, Runtime};
 use tokio::sync::{mpsc, oneshot};
@@ -65,12 +66,14 @@ struct RequestRecord {
     body_kind: u8,
     body_stream_id: u64,
     body: Vec<u8>,
+    json: Option<JsonValue>,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 enum ResponseBodyData {
     Buffered(Vec<u8>),
     Stream(u64),
+    Structured { body_kind: u8, value: JsonValue },
 }
 
 #[derive(Debug)]
@@ -86,6 +89,7 @@ struct EventAllocation {
     body: Box<[u8]>,
     headers: Vec<HttpHeader>,
     route_params: Vec<HttpRouteParam>,
+    json: JsonFfiAllocation,
 }
 
 #[derive(Debug)]
@@ -151,6 +155,7 @@ struct CompletionRecord {
     body_kind: u8,
     body_stream_id: u64,
     body: Vec<u8>,
+    json: Option<JsonValue>,
     error_code: i32,
     error_message: Vec<u8>,
 }
@@ -161,6 +166,7 @@ struct CompletionAllocation {
     body: Box<[u8]>,
     error_message: Box<[u8]>,
     headers: Vec<HttpHeader>,
+    json: JsonFfiAllocation,
 }
 
 #[derive(Debug, Default)]
@@ -249,6 +255,13 @@ struct WebSocketInner {
     queue: Mutex<VecDeque<WebSocketMessageRecord>>,
     available: Condvar,
     outgoing: mpsc::UnboundedSender<WebSocketOutgoingMessage>,
+}
+
+#[derive(Debug, Default)]
+struct JsonFfiAllocation {
+    strings: Vec<Box<[u8]>>,
+    arrays: Vec<Box<[HttpJsonValue]>>,
+    objects: Vec<Box<[HttpJsonMember]>>,
 }
 
 static STREAMS: OnceLock<Mutex<HashMap<u64, Arc<StreamInner>>>> = OnceLock::new();
@@ -527,6 +540,9 @@ impl HttpAbiInfo {
             websocket_message_size: size_of::<HttpWebSocketMessage>(),
             client_request_size: size_of::<HttpClientRequest>(),
             completion_size: size_of::<HttpCompletion>(),
+            json_value_size: size_of::<HttpJsonValue>(),
+            json_member_size: size_of::<HttpJsonMember>(),
+            json_owned_value_size: size_of::<HttpJsonOwnedValue>(),
         }
     }
 }
@@ -542,6 +558,294 @@ unsafe fn copy_byte_slice(input: ByteSlice) -> Result<Vec<u8>, i32> {
 
     let bytes = unsafe { slice::from_raw_parts(input.ptr, input.len) };
     Ok(bytes.to_vec())
+}
+
+const JSON_MAX_DEPTH: usize = 128;
+const JSON_MAX_COLLECTION_ITEMS: usize = 100_000;
+
+fn json_push_bytes(allocation: &mut JsonFfiAllocation, data: Vec<u8>) -> ByteSlice {
+    if data.is_empty() {
+        return ByteSlice {
+            ptr: core::ptr::null(),
+            len: 0,
+        };
+    }
+
+    let boxed = data.into_boxed_slice();
+    let slice = ByteSlice {
+        ptr: boxed.as_ptr(),
+        len: boxed.len(),
+    };
+    allocation.strings.push(boxed);
+    slice
+}
+
+fn json_value_to_ffi(
+    value: &JsonValue,
+    allocation: &mut JsonFfiAllocation,
+    depth: usize,
+) -> Result<HttpJsonValue, i32> {
+    if depth > JSON_MAX_DEPTH {
+        return Err(HTTP_ERROR_INVALID_ARGUMENT);
+    }
+
+    let ffi_value = match value {
+        JsonValue::Null => HttpJsonValue::null(),
+        JsonValue::Bool(bool_value) => HttpJsonValue {
+            kind: HTTP_JSON_BOOL,
+            bool_value: u8::from(*bool_value),
+            ..HttpJsonValue::null()
+        },
+        JsonValue::Number(number) => {
+            if let Some(i64_value) = number.as_i64() {
+                HttpJsonValue {
+                    kind: HTTP_JSON_I64,
+                    i64_value,
+                    ..HttpJsonValue::null()
+                }
+            } else if let Some(u64_value) = number.as_u64() {
+                HttpJsonValue {
+                    kind: HTTP_JSON_U64,
+                    u64_value,
+                    ..HttpJsonValue::null()
+                }
+            } else if let Some(f64_value) = number.as_f64() {
+                HttpJsonValue {
+                    kind: HTTP_JSON_F64,
+                    f64_value,
+                    ..HttpJsonValue::null()
+                }
+            } else {
+                HttpJsonValue::null()
+            }
+        }
+        JsonValue::String(string) => HttpJsonValue {
+            kind: HTTP_JSON_STRING,
+            string_value: json_push_bytes(allocation, string.as_bytes().to_vec()),
+            ..HttpJsonValue::null()
+        },
+        JsonValue::Array(values) => {
+            if values.len() > JSON_MAX_COLLECTION_ITEMS {
+                return Err(HTTP_ERROR_INVALID_ARGUMENT);
+            }
+            let mut elements = Vec::with_capacity(values.len());
+            for element in values {
+                elements.push(json_value_to_ffi(element, allocation, depth + 1)?);
+            }
+            let boxed = elements.into_boxed_slice();
+            let pointer = boxed.as_ptr();
+            let count = boxed.len();
+            allocation.arrays.push(boxed);
+            HttpJsonValue {
+                kind: HTTP_JSON_ARRAY,
+                elements: pointer,
+                element_count: count,
+                ..HttpJsonValue::null()
+            }
+        }
+        JsonValue::Object(object) => {
+            if object.len() > JSON_MAX_COLLECTION_ITEMS {
+                return Err(HTTP_ERROR_INVALID_ARGUMENT);
+            }
+            let mut members = Vec::with_capacity(object.len());
+            for (key, member_value) in object {
+                members.push(HttpJsonMember {
+                    key: json_push_bytes(allocation, key.as_bytes().to_vec()),
+                    value: json_value_to_ffi(member_value, allocation, depth + 1)?,
+                });
+            }
+            let boxed = members.into_boxed_slice();
+            let pointer = boxed.as_ptr();
+            let count = boxed.len();
+            allocation.objects.push(boxed);
+            HttpJsonValue {
+                kind: HTTP_JSON_OBJECT,
+                members: pointer,
+                member_count: count,
+                ..HttpJsonValue::null()
+            }
+        }
+    };
+
+    Ok(ffi_value)
+}
+
+unsafe fn json_value_from_ffi(value: &HttpJsonValue, depth: usize) -> Result<JsonValue, i32> {
+    if depth > JSON_MAX_DEPTH {
+        return Err(HTTP_ERROR_INVALID_ARGUMENT);
+    }
+
+    match value.kind {
+        HTTP_JSON_NULL => Ok(JsonValue::Null),
+        HTTP_JSON_BOOL => Ok(JsonValue::Bool(value.bool_value != 0)),
+        HTTP_JSON_I64 => Ok(JsonValue::Number(JsonNumber::from(value.i64_value))),
+        HTTP_JSON_U64 => Ok(JsonValue::Number(JsonNumber::from(value.u64_value))),
+        HTTP_JSON_F64 => JsonNumber::from_f64(value.f64_value)
+            .map(JsonValue::Number)
+            .ok_or(HTTP_ERROR_INVALID_ARGUMENT),
+        HTTP_JSON_STRING => {
+            let bytes = unsafe { copy_byte_slice(value.string_value) }?;
+            let string = String::from_utf8(bytes).map_err(|_| HTTP_ERROR_INVALID_ARGUMENT)?;
+            Ok(JsonValue::String(string))
+        }
+        HTTP_JSON_ARRAY => {
+            if value.element_count > JSON_MAX_COLLECTION_ITEMS {
+                return Err(HTTP_ERROR_INVALID_ARGUMENT);
+            }
+            let elements = if value.element_count == 0 {
+                &[]
+            } else {
+                if value.elements.is_null() {
+                    return Err(HTTP_ERROR_INVALID_ARGUMENT);
+                }
+                unsafe { slice::from_raw_parts(value.elements, value.element_count) }
+            };
+            let mut result = Vec::with_capacity(elements.len());
+            for element in elements {
+                result.push(unsafe { json_value_from_ffi(element, depth + 1) }?);
+            }
+            Ok(JsonValue::Array(result))
+        }
+        HTTP_JSON_OBJECT => {
+            if value.member_count > JSON_MAX_COLLECTION_ITEMS {
+                return Err(HTTP_ERROR_INVALID_ARGUMENT);
+            }
+            let members = if value.member_count == 0 {
+                &[]
+            } else {
+                if value.members.is_null() {
+                    return Err(HTTP_ERROR_INVALID_ARGUMENT);
+                }
+                unsafe { slice::from_raw_parts(value.members, value.member_count) }
+            };
+            let mut result = JsonMap::new();
+            for member in members {
+                let key_bytes = unsafe { copy_byte_slice(member.key) }?;
+                let key = String::from_utf8(key_bytes).map_err(|_| HTTP_ERROR_INVALID_ARGUMENT)?;
+                let member_value = unsafe { json_value_from_ffi(&member.value, depth + 1) }?;
+                result.insert(key, member_value);
+            }
+            Ok(JsonValue::Object(result))
+        }
+        _ => Err(HTTP_ERROR_INVALID_ARGUMENT),
+    }
+}
+
+fn structured_body_kind_from_content_type(value: &[u8]) -> Option<u8> {
+    let Ok(content_type) = std::str::from_utf8(value) else {
+        return None;
+    };
+    let media_type = content_type
+        .split(';')
+        .next()
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_lowercase();
+
+    match media_type.as_str() {
+        "application/json" => Some(HTTP_BODY_JSON),
+        "application/cbor" => Some(HTTP_BODY_CBOR),
+        "application/msgpack" | "application/x-msgpack" | "application/vnd.msgpack" => {
+            Some(HTTP_BODY_MESSAGEPACK)
+        }
+        "application/jsonl"
+        | "application/json-lines"
+        | "application/x-jsonl"
+        | "application/x-jsonlines" => Some(HTTP_BODY_JSONL),
+        "application/x-ndjson" | "application/ndjson" => Some(HTTP_BODY_NDJSON),
+        _ if media_type.starts_with("application/") && media_type.ends_with("+json") => {
+            Some(HTTP_BODY_JSON)
+        }
+        _ => None,
+    }
+}
+
+fn structured_body_kind_from_headers(headers: &[(Vec<u8>, Vec<u8>)]) -> Option<u8> {
+    headers.iter().find_map(|(name, value)| {
+        if name.eq_ignore_ascii_case(b"content-type") {
+            structured_body_kind_from_content_type(value)
+        } else {
+            None
+        }
+    })
+}
+
+fn has_content_type_header(headers: &[(Vec<u8>, Vec<u8>)]) -> bool {
+    headers
+        .iter()
+        .any(|(name, _)| name.eq_ignore_ascii_case(b"content-type"))
+}
+
+fn content_type_for_body_kind(body_kind: u8) -> Option<&'static str> {
+    match body_kind {
+        HTTP_BODY_JSON => Some("application/json"),
+        HTTP_BODY_CBOR => Some("application/cbor"),
+        HTTP_BODY_MESSAGEPACK => Some("application/msgpack"),
+        HTTP_BODY_JSONL => Some("application/jsonl"),
+        HTTP_BODY_NDJSON => Some("application/x-ndjson"),
+        _ => None,
+    }
+}
+
+fn structured_body_label(body_kind: u8) -> &'static str {
+    match body_kind {
+        HTTP_BODY_JSON => "json",
+        HTTP_BODY_CBOR => "cbor",
+        HTTP_BODY_MESSAGEPACK => "messagepack",
+        HTTP_BODY_JSONL => "jsonl",
+        HTTP_BODY_NDJSON => "ndjson",
+        _ => "structured",
+    }
+}
+
+fn parse_json_lines(bytes: &[u8]) -> Result<JsonValue, i32> {
+    let text = std::str::from_utf8(bytes).map_err(|_| HTTP_ERROR_INVALID_ARGUMENT)?;
+    let mut records = Vec::new();
+    for line in text.lines() {
+        let line = line.strip_suffix('\r').unwrap_or(line);
+        if line.trim().is_empty() {
+            continue;
+        }
+        let value =
+            serde_json::from_str::<JsonValue>(line).map_err(|_| HTTP_ERROR_INVALID_ARGUMENT)?;
+        records.push(value);
+    }
+    Ok(JsonValue::Array(records))
+}
+
+fn serialize_json_lines(value: &JsonValue) -> Result<Vec<u8>, i32> {
+    let JsonValue::Array(records) = value else {
+        return Err(HTTP_ERROR_INVALID_ARGUMENT);
+    };
+    let mut output = Vec::new();
+    for record in records {
+        let mut bytes = serde_json::to_vec(record).map_err(|_| HTTP_ERROR_INVALID_ARGUMENT)?;
+        output.append(&mut bytes);
+        output.push(b'\n');
+    }
+    Ok(output)
+}
+
+fn parse_structured_body(body_kind: u8, bytes: &[u8]) -> Result<JsonValue, i32> {
+    match body_kind {
+        HTTP_BODY_JSON => serde_json::from_slice(bytes).map_err(|_| HTTP_ERROR_INVALID_ARGUMENT),
+        HTTP_BODY_CBOR => serde_cbor::from_slice(bytes).map_err(|_| HTTP_ERROR_INVALID_ARGUMENT),
+        HTTP_BODY_MESSAGEPACK => {
+            rmp_serde::from_slice(bytes).map_err(|_| HTTP_ERROR_INVALID_ARGUMENT)
+        }
+        HTTP_BODY_JSONL | HTTP_BODY_NDJSON => parse_json_lines(bytes),
+        _ => Err(HTTP_ERROR_INVALID_ARGUMENT),
+    }
+}
+
+fn serialize_structured_body(body_kind: u8, value: &JsonValue) -> Result<Vec<u8>, i32> {
+    match body_kind {
+        HTTP_BODY_JSON => serde_json::to_vec(value).map_err(|_| HTTP_ERROR_INVALID_ARGUMENT),
+        HTTP_BODY_CBOR => serde_cbor::to_vec(value).map_err(|_| HTTP_ERROR_INVALID_ARGUMENT),
+        HTTP_BODY_MESSAGEPACK => rmp_serde::to_vec(value).map_err(|_| HTTP_ERROR_INVALID_ARGUMENT),
+        HTTP_BODY_JSONL | HTTP_BODY_NDJSON => serialize_json_lines(value),
+        _ => Err(HTTP_ERROR_INVALID_ARGUMENT),
+    }
 }
 
 unsafe fn copy_methods(ptr: *const ByteSlice, count: usize) -> Result<Vec<Vec<u8>>, i32> {
@@ -765,6 +1069,7 @@ fn record_to_event(record: RequestRecord, out: *mut HttpRequestEvent) -> i32 {
         body: record.body.into_boxed_slice(),
         headers: Vec::with_capacity(record.headers.len()),
         route_params: Vec::with_capacity(record.route_params.len()),
+        json: JsonFfiAllocation::default(),
     });
 
     let method = push_event_buffer(&mut allocation.buffers, record.method);
@@ -792,6 +1097,17 @@ fn record_to_event(record: RequestRecord, out: *mut HttpRequestEvent) -> i32 {
         len: allocation.body.len(),
         owner: (&mut *allocation) as *mut EventAllocation as *mut c_void,
     };
+    let json = if let Some(value) = record.json.as_ref() {
+        HttpJsonOwnedValue {
+            value: match json_value_to_ffi(value, &mut allocation.json, 0) {
+                Ok(value) => value,
+                Err(code) => return code,
+            },
+            owner: core::ptr::null_mut(),
+        }
+    } else {
+        HttpJsonOwnedValue::null()
+    };
 
     let event = HttpRequestEvent {
         request_id: record.request_id,
@@ -813,6 +1129,7 @@ fn record_to_event(record: RequestRecord, out: *mut HttpRequestEvent) -> i32 {
         body_kind,
         body_stream_id: record.body_stream_id,
         body,
+        json,
     };
 
     unsafe {
@@ -855,6 +1172,14 @@ unsafe fn copy_response(response: *const HttpResponse) -> Result<ResponseData, i
             }
             ResponseBodyData::Stream(response.body_stream_id)
         }
+        HTTP_BODY_JSON
+        | HTTP_BODY_CBOR
+        | HTTP_BODY_MESSAGEPACK
+        | HTTP_BODY_JSONL
+        | HTTP_BODY_NDJSON => ResponseBodyData::Structured {
+            body_kind: response.body_kind,
+            value: unsafe { json_value_from_ffi(&response.json, 0) }?,
+        },
         _ => return Err(HTTP_ERROR_INVALID_ARGUMENT),
     };
 
@@ -912,6 +1237,14 @@ unsafe fn copy_client_request(request: *const HttpClientRequest) -> Result<Clien
             }
             ResponseBodyData::Stream(request.body_stream_id)
         }
+        HTTP_BODY_JSON
+        | HTTP_BODY_CBOR
+        | HTTP_BODY_MESSAGEPACK
+        | HTTP_BODY_JSONL
+        | HTTP_BODY_NDJSON => ResponseBodyData::Structured {
+            body_kind: request.body_kind,
+            value: unsafe { json_value_from_ffi(&request.json, 0) }?,
+        },
         _ => return Err(HTTP_ERROR_UNSUPPORTED),
     };
 
@@ -942,6 +1275,7 @@ fn completion_to_ffi(record: CompletionRecord, out: *mut HttpCompletion) -> i32 
         body: record.body.into_boxed_slice(),
         error_message: record.error_message.into_boxed_slice(),
         headers: Vec::with_capacity(record.headers.len()),
+        json: JsonFfiAllocation::default(),
     });
 
     for (name, value) in record.headers {
@@ -961,6 +1295,17 @@ fn completion_to_ffi(record: CompletionRecord, out: *mut HttpCompletion) -> i32 
         len: allocation.error_message.len(),
         owner: core::ptr::null_mut(),
     };
+    let json = if let Some(value) = record.json.as_ref() {
+        HttpJsonOwnedValue {
+            value: match json_value_to_ffi(value, &mut allocation.json, 0) {
+                Ok(value) => value,
+                Err(code) => return code,
+            },
+            owner: core::ptr::null_mut(),
+        }
+    } else {
+        HttpJsonOwnedValue::null()
+    };
     let completion = HttpCompletion {
         operation_id: record.operation_id,
         completion_kind: record.completion_kind,
@@ -970,6 +1315,7 @@ fn completion_to_ffi(record: CompletionRecord, out: *mut HttpCompletion) -> i32 
         body_kind: record.body_kind,
         body_stream_id: record.body_stream_id,
         body,
+        json,
         error: HttpError {
             code: record.error_code,
             message,
@@ -1074,6 +1420,15 @@ fn response_from_data(data: ResponseData) -> Response<Body> {
                 next.map(|chunk| (chunk, stream_id))
             });
             Body::from_stream(body_stream)
+        }
+        ResponseBodyData::Structured { body_kind, value } => {
+            match serialize_structured_body(body_kind, &value) {
+                Ok(bytes) => Body::from(bytes),
+                Err(_) => Body::from(format!(
+                    "invalid {} response",
+                    structured_body_label(body_kind)
+                )),
+            }
         }
     };
     let mut response = Response::new(body);
@@ -1239,6 +1594,7 @@ async fn handle_websocket_request(
         body_kind: HTTP_BODY_WEBSOCKET,
         body_stream_id: websocket_id,
         body: Vec::new(),
+        json: None,
     };
     if let Ok(mut queue) = state.inner.request_queue.lock() {
         queue.push_back(record);
@@ -1358,7 +1714,7 @@ async fn handle_http_request(
         (route_table_version, route, route_params)
     };
 
-    let (body_kind, body_stream_id, body_bytes) = if state.stream_request_bodies {
+    let (body_kind, body_stream_id, body_bytes, json) = if state.stream_request_bodies {
         let stream_id = match create_stream() {
             Ok(stream_id) => stream_id,
             Err(_) => return simple_response(StatusCode::INTERNAL_SERVER_ERROR, "stream error"),
@@ -1408,7 +1764,7 @@ async fn handle_http_request(
                 },
             );
         });
-        (HTTP_BODY_STREAM, stream_id, Vec::new())
+        (HTTP_BODY_STREAM, stream_id, Vec::new(), None)
     } else {
         let body_bytes = match to_bytes(request.into_body(), state.max_body_bytes).await {
             Ok(bytes) => bytes.to_vec(),
@@ -1416,12 +1772,29 @@ async fn handle_http_request(
                 return simple_response(StatusCode::PAYLOAD_TOO_LARGE, "invalid request body");
             }
         };
-        let body_kind = if body_bytes.is_empty() {
-            HTTP_BODY_NONE
+        if !body_bytes.is_empty() {
+            if let Some(body_kind) = structured_body_kind_from_headers(&headers) {
+                match parse_structured_body(body_kind, &body_bytes) {
+                    Ok(value) => (body_kind, 0, Vec::new(), Some(value)),
+                    Err(_) => {
+                        return simple_response(
+                            StatusCode::BAD_REQUEST,
+                            match body_kind {
+                                HTTP_BODY_CBOR => "invalid cbor body",
+                                HTTP_BODY_MESSAGEPACK => "invalid messagepack body",
+                                HTTP_BODY_JSONL => "invalid jsonl body",
+                                HTTP_BODY_NDJSON => "invalid ndjson body",
+                                _ => "invalid json body",
+                            },
+                        );
+                    }
+                }
+            } else {
+                (HTTP_BODY_BUFFER, 0, body_bytes, None)
+            }
         } else {
-            HTTP_BODY_BUFFER
-        };
-        (body_kind, 0, body_bytes)
+            (HTTP_BODY_NONE, 0, body_bytes, None)
+        }
     };
 
     let (sender, receiver) = oneshot::channel();
@@ -1451,6 +1824,7 @@ async fn handle_http_request(
         body_kind,
         body_stream_id,
         body: body_bytes,
+        json,
     };
 
     {
@@ -1563,6 +1937,14 @@ async fn send_h3_response(
                     Some(Err(_)) | None => break,
                 }
             },
+            ResponseBodyData::Structured { body_kind, value } => {
+                let Ok(bytes) = serialize_structured_body(body_kind, &value) else {
+                    return;
+                };
+                if !bytes.is_empty() && stream.send_data(Bytes::from(bytes)).await.is_err() {
+                    return;
+                }
+            }
         }
     }
     let _finish = stream.finish().await;
@@ -1649,17 +2031,39 @@ async fn handle_h3_request(
         body_bytes.extend_from_slice(&bytes);
     }
 
+    let (body_kind, body_bytes, json) = if !body_bytes.is_empty() {
+        if let Some(body_kind) = structured_body_kind_from_headers(&headers) {
+            match parse_structured_body(body_kind, &body_bytes) {
+                Ok(value) => (body_kind, Vec::new(), Some(value)),
+                Err(_) => {
+                    send_h3_response(
+                        stream,
+                        ResponseData {
+                            status: 400,
+                            headers: Vec::new(),
+                            body: ResponseBodyData::Buffered(
+                                format!("invalid {} body", structured_body_label(body_kind))
+                                    .into_bytes(),
+                            ),
+                        },
+                        &method,
+                    )
+                    .await;
+                    return;
+                }
+            }
+        } else {
+            (HTTP_BODY_BUFFER, body_bytes, None)
+        }
+    } else {
+        (HTTP_BODY_NONE, body_bytes, None)
+    };
     let (sender, receiver) = oneshot::channel();
     if let Ok(mut responders) = state.inner.responders.lock() {
         responders.insert(request_id, sender);
     } else {
         return;
     }
-    let body_kind = if body_bytes.is_empty() {
-        HTTP_BODY_NONE
-    } else {
-        HTTP_BODY_BUFFER
-    };
     let record = RequestRecord {
         request_id,
         method: method.clone(),
@@ -1678,6 +2082,7 @@ async fn handle_h3_request(
         body_kind,
         body_stream_id: 0,
         body: body_bytes,
+        json,
     };
     if let Ok(mut queue) = state.inner.request_queue.lock() {
         queue.push_back(record);
@@ -2309,6 +2714,7 @@ pub unsafe extern "C" fn http_client_request_start(
                         body_kind: 0,
                         body_stream_id: 0,
                         body: Vec::new(),
+                        json: None,
                         error_code: HTTP_ERROR_INVALID_ARGUMENT,
                         error_message: b"invalid method encoding".to_vec(),
                     },
@@ -2329,6 +2735,7 @@ pub unsafe extern "C" fn http_client_request_start(
                         body_kind: 0,
                         body_stream_id: 0,
                         body: Vec::new(),
+                        json: None,
                         error_code: HTTP_ERROR_INVALID_ARGUMENT,
                         error_message: b"invalid url encoding".to_vec(),
                     },
@@ -2350,6 +2757,7 @@ pub unsafe extern "C" fn http_client_request_start(
                         body_kind: 0,
                         body_stream_id: 0,
                         body: Vec::new(),
+                        json: None,
                         error_code: HTTP_ERROR_INVALID_ARGUMENT,
                         error_message: b"invalid method".to_vec(),
                     },
@@ -2358,6 +2766,7 @@ pub unsafe extern "C" fn http_client_request_start(
             }
         };
 
+        let request_content_type_set = has_content_type_header(&request.headers);
         let mut builder = reqwest_client.request(method, url);
         if request.timeout_ms > 0 {
             builder = builder.timeout(Duration::from_millis(request.timeout_ms));
@@ -2387,6 +2796,41 @@ pub unsafe extern "C" fn http_client_request_start(
                 });
                 builder = builder.body(reqwest::Body::wrap_stream(body_stream));
             }
+            ResponseBodyData::Structured { body_kind, value } => {
+                match serialize_structured_body(body_kind, &value) {
+                    Ok(body) => {
+                        if !request_content_type_set {
+                            if let Some(content_type) = content_type_for_body_kind(body_kind) {
+                                builder =
+                                    builder.header(reqwest::header::CONTENT_TYPE, content_type);
+                            }
+                        }
+                        builder = builder.body(body);
+                    }
+                    Err(_) => {
+                        queue_completion(
+                            &inner,
+                            CompletionRecord {
+                                operation_id,
+                                completion_kind: 2,
+                                status: 0,
+                                headers: Vec::new(),
+                                body_kind: 0,
+                                body_stream_id: 0,
+                                body: Vec::new(),
+                                json: None,
+                                error_code: HTTP_ERROR_INVALID_ARGUMENT,
+                                error_message: format!(
+                                    "invalid {} request body",
+                                    structured_body_label(body_kind)
+                                )
+                                .into_bytes(),
+                            },
+                        );
+                        return;
+                    }
+                }
+            }
         }
 
         let result = builder.send().await;
@@ -2403,6 +2847,7 @@ pub unsafe extern "C" fn http_client_request_start(
                         body_kind: 0,
                         body_stream_id: 0,
                         body: Vec::new(),
+                        json: None,
                         error_code: HTTP_ERROR_RUNTIME,
                         error_message: error.to_string().into_bytes(),
                     },
@@ -2417,6 +2862,7 @@ pub unsafe extern "C" fn http_client_request_start(
             .iter()
             .map(|(name, value)| (name.as_str().as_bytes().to_vec(), value.as_bytes().to_vec()))
             .collect::<Vec<_>>();
+        let structured_response_kind = structured_body_kind_from_headers(&headers);
         if request.response_body_mode == 1 {
             let stream_id = match create_stream() {
                 Ok(stream_id) => stream_id,
@@ -2431,6 +2877,7 @@ pub unsafe extern "C" fn http_client_request_start(
                             body_kind: 0,
                             body_stream_id: 0,
                             body: Vec::new(),
+                            json: None,
                             error_code: code,
                             error_message: b"failed to create response stream".to_vec(),
                         },
@@ -2448,6 +2895,7 @@ pub unsafe extern "C" fn http_client_request_start(
                     body_kind: 2,
                     body_stream_id: stream_id,
                     body: Vec::new(),
+                    json: None,
                     error_code: HTTP_SUCCESS,
                     error_message: Vec::new(),
                 },
@@ -2497,20 +2945,62 @@ pub unsafe extern "C" fn http_client_request_start(
             );
         } else {
             match response.bytes().await {
-                Ok(body) => queue_completion(
-                    &inner,
-                    CompletionRecord {
-                        operation_id,
-                        completion_kind: 1,
-                        status,
-                        headers,
-                        body_kind: 1,
-                        body_stream_id: 0,
-                        body: body.to_vec(),
-                        error_code: HTTP_SUCCESS,
-                        error_message: Vec::new(),
-                    },
-                ),
+                Ok(body) => {
+                    if let Some(body_kind) = structured_response_kind {
+                        match parse_structured_body(body_kind, &body) {
+                            Ok(value) => queue_completion(
+                                &inner,
+                                CompletionRecord {
+                                    operation_id,
+                                    completion_kind: 1,
+                                    status,
+                                    headers,
+                                    body_kind,
+                                    body_stream_id: 0,
+                                    body: Vec::new(),
+                                    json: Some(value),
+                                    error_code: HTTP_SUCCESS,
+                                    error_message: Vec::new(),
+                                },
+                            ),
+                            Err(_) => queue_completion(
+                                &inner,
+                                CompletionRecord {
+                                    operation_id,
+                                    completion_kind: 2,
+                                    status,
+                                    headers,
+                                    body_kind: HTTP_BODY_NONE,
+                                    body_stream_id: 0,
+                                    body: Vec::new(),
+                                    json: None,
+                                    error_code: HTTP_ERROR_RUNTIME,
+                                    error_message: format!(
+                                        "invalid {} response body",
+                                        structured_body_label(body_kind)
+                                    )
+                                    .into_bytes(),
+                                },
+                            ),
+                        }
+                    } else {
+                        queue_completion(
+                            &inner,
+                            CompletionRecord {
+                                operation_id,
+                                completion_kind: 1,
+                                status,
+                                headers,
+                                body_kind: HTTP_BODY_BUFFER,
+                                body_stream_id: 0,
+                                body: body.to_vec(),
+                                json: None,
+                                error_code: HTTP_SUCCESS,
+                                error_message: Vec::new(),
+                            },
+                        )
+                    }
+                }
                 Err(error) => queue_completion(
                     &inner,
                     CompletionRecord {
@@ -2521,6 +3011,7 @@ pub unsafe extern "C" fn http_client_request_start(
                         body_kind: 0,
                         body_stream_id: 0,
                         body: Vec::new(),
+                        json: None,
                         error_code: HTTP_ERROR_RUNTIME,
                         error_message: error.to_string().into_bytes(),
                     },
@@ -2602,6 +3093,24 @@ pub unsafe extern "C" fn http_completion_free(completion: *mut HttpCompletion) {
     unsafe {
         drop(Box::from_raw(owner as *mut CompletionAllocation));
         (*completion).body.owner = core::ptr::null_mut();
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn http_json_owned_value_free(value: *mut HttpJsonOwnedValue) {
+    if value.is_null() {
+        return;
+    }
+
+    let owner = unsafe { (*value).owner };
+    if owner.is_null() {
+        return;
+    }
+
+    unsafe {
+        drop(Box::from_raw(owner as *mut JsonFfiAllocation));
+        (*value).owner = core::ptr::null_mut();
+        (*value).value = HttpJsonValue::null();
     }
 }
 
@@ -2882,6 +3391,9 @@ mod tests {
             websocket_message_size: 0,
             client_request_size: 0,
             completion_size: 0,
+            json_value_size: 0,
+            json_member_size: 0,
+            json_owned_value_size: 0,
         };
 
         let code = unsafe { http_abi_info(&mut info) };
@@ -2900,6 +3412,9 @@ mod tests {
         );
         assert_eq!(info.client_request_size, size_of::<HttpClientRequest>());
         assert_eq!(info.completion_size, size_of::<HttpCompletion>());
+        assert_eq!(info.json_value_size, size_of::<HttpJsonValue>());
+        assert_eq!(info.json_member_size, size_of::<HttpJsonMember>());
+        assert_eq!(info.json_owned_value_size, size_of::<HttpJsonOwnedValue>());
     }
 
     #[test]

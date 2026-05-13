@@ -81,11 +81,106 @@
 (defun request-body (request)
   (gethash :body request))
 
+(defun request-json (request &optional (default nil default-p))
+  (multiple-value-bind (value present-p) (gethash :json request)
+    (cond
+      (present-p value)
+      (default-p default)
+      (t (error 'http-library-error :message "Request does not contain a parsed JSON body.")))))
+
+(defun request-cbor (request &optional (default nil default-p))
+  (multiple-value-bind (value present-p) (gethash :cbor request)
+    (cond
+      (present-p value)
+      (default-p default)
+      (t (error 'http-library-error :message "Request does not contain a parsed CBOR body.")))))
+
+(defun request-messagepack (request &optional (default nil default-p))
+  (multiple-value-bind (value present-p) (gethash :messagepack request)
+    (cond
+      (present-p value)
+      (default-p default)
+      (t (error 'http-library-error :message "Request does not contain a parsed MessagePack body.")))))
+
+(defun request-jsonl (request &optional (default nil default-p))
+  (multiple-value-bind (value present-p) (gethash :jsonl request)
+    (cond
+      (present-p value)
+      (default-p default)
+      (t (error 'http-library-error :message "Request does not contain a parsed JSONL body.")))))
+
+(defun request-ndjson (request &optional (default nil default-p))
+  (multiple-value-bind (value present-p) (gethash :ndjson request)
+    (cond
+      (present-p value)
+      (default-p default)
+      (t (error 'http-library-error :message "Request does not contain a parsed NDJSON body.")))))
+
 (defun response-body (response)
   (gethash :body response))
 
 (defun (setf response-body) (value response)
   (setf (gethash :body response) value))
+
+(defun response-json (response &optional (default nil default-p))
+  (multiple-value-bind (value present-p) (gethash :json response)
+    (cond
+      (present-p value)
+      (default-p default)
+      (t (error 'http-library-error :message "Response does not contain a parsed JSON body.")))))
+
+(defun response-cbor (response &optional (default nil default-p))
+  (multiple-value-bind (value present-p) (gethash :cbor response)
+    (cond
+      (present-p value)
+      (default-p default)
+      (t (error 'http-library-error :message "Response does not contain a parsed CBOR body.")))))
+
+(defun response-messagepack (response &optional (default nil default-p))
+  (multiple-value-bind (value present-p) (gethash :messagepack response)
+    (cond
+      (present-p value)
+      (default-p default)
+      (t (error 'http-library-error :message "Response does not contain a parsed MessagePack body.")))))
+
+(defun response-jsonl (response &optional (default nil default-p))
+  (multiple-value-bind (value present-p) (gethash :jsonl response)
+    (cond
+      (present-p value)
+      (default-p default)
+      (t (error 'http-library-error :message "Response does not contain a parsed JSONL body.")))))
+
+(defun response-ndjson (response &optional (default nil default-p))
+  (multiple-value-bind (value present-p) (gethash :ndjson response)
+    (cond
+      (present-p value)
+      (default-p default)
+      (t (error 'http-library-error :message "Response does not contain a parsed NDJSON body.")))))
+
+(defun make-json-response (value &key (status 200) headers)
+  (let ((response (make-response :status status :headers headers :body (json-body value))))
+    (setf (response-header response "content-type") "application/json")
+    response))
+
+(defun make-cbor-response (value &key (status 200) headers)
+  (let ((response (make-response :status status :headers headers :body (cbor-body value))))
+    (setf (response-header response "content-type") "application/cbor")
+    response))
+
+(defun make-messagepack-response (value &key (status 200) headers)
+  (let ((response (make-response :status status :headers headers :body (messagepack-body value))))
+    (setf (response-header response "content-type") "application/msgpack")
+    response))
+
+(defun make-jsonl-response (value &key (status 200) headers)
+  (let ((response (make-response :status status :headers headers :body (jsonl-body value))))
+    (setf (response-header response "content-type") "application/jsonl")
+    response))
+
+(defun make-ndjson-response (value &key (status 200) headers)
+  (let ((response (make-response :status status :headers headers :body (ndjson-body value))))
+    (setf (response-header response "content-type") "application/x-ndjson")
+    response))
 
 (defun %byte-vector-to-string (vector)
   (coerce (loop for octet across vector collect (code-char octet)) 'string))

@@ -61,6 +61,15 @@
           do (setf (gethash (string-downcase (string name)) headers) value))
     headers))
 
+(defun json-object (&rest pairs)
+  (let ((object (make-hash-table :test 'equal)))
+    (loop for (name value) on pairs by #'cddr
+          do (setf (gethash name object) value))
+    object))
+
+(defun json-array (&rest values)
+  (coerce values 'vector))
+
 (defun make-dispatcher (server)
   (let ((stopped nil)
         (error nil))
@@ -88,8 +97,20 @@
 (defun request-url (port path)
   (format nil "http://127.0.0.1:~A~A" port path))
 
-(defun await-response (client method url &key body (response-body-mode :buffer))
-  (client-request-start client method url :body body :response-body-mode response-body-mode :timeout-ms 5000)
+(defun await-response (client method url &key headers body (json nil json-supplied-p) (cbor nil cbor-supplied-p) (messagepack nil messagepack-supplied-p) (jsonl nil jsonl-supplied-p) (ndjson nil ndjson-supplied-p) (response-body-mode :buffer))
+  (cond
+    (json-supplied-p
+     (client-request-start client method url :headers headers :json json :response-body-mode response-body-mode :timeout-ms 5000))
+    (cbor-supplied-p
+     (client-request-start client method url :headers headers :cbor cbor :response-body-mode response-body-mode :timeout-ms 5000))
+    (messagepack-supplied-p
+     (client-request-start client method url :headers headers :messagepack messagepack :response-body-mode response-body-mode :timeout-ms 5000))
+    (jsonl-supplied-p
+     (client-request-start client method url :headers headers :jsonl jsonl :response-body-mode response-body-mode :timeout-ms 5000))
+    (ndjson-supplied-p
+     (client-request-start client method url :headers headers :ndjson ndjson :response-body-mode response-body-mode :timeout-ms 5000))
+    (t
+     (client-request-start client method url :headers headers :body body :response-body-mode response-body-mode :timeout-ms 5000)))
   (wait-completion client :timeout-ms 5000))
 
 (defun run-http1-smoke ()
@@ -141,6 +162,184 @@
              (smoke-check "request-stream" (string= (response-body-string response) "upload:hi!")))
            (let ((response (await-response client :get (request-url port "/download") :response-body-mode :stream)))
              (smoke-check "response-stream" (string= (response-body-string response) "xy"))))
+      (when client
+        (free-client client))
+      (when dispatcher
+        (join-dispatcher dispatcher stop-dispatcher dispatcher-error))
+      (when server
+        (stop-server server)
+        (free-server server)))))
+
+(defun run-json-smoke ()
+  (let* ((port 39084)
+         (server nil)
+         (client nil)
+         (dispatcher nil)
+         (stop-dispatcher nil)
+         (dispatcher-error nil))
+    (unwind-protect
+         (progn
+           (setf server
+                 (start-server
+                  :bind (format nil "127.0.0.1:~A" port)
+                  :auto-dispatch nil
+                  :routes
+                  (list
+                   (route :get "/json"
+                          (lambda (request)
+                            (declare (ignore request))
+                            (make-json-response
+                             (json-object "ok" t
+                                          "count" 3
+                                          "items" (json-array "one" :null nil))))
+                          :name :json-response)
+                   (route :post "/echo-json"
+                          (lambda (request)
+                            (let ((payload (request-json request)))
+                              (make-json-response
+                               (json-object "name" (gethash "name" payload)
+                                            "items" (gethash "items" payload)
+                                            "missing" (gethash "missing" payload)
+                                            "flag" (gethash "flag" payload)))))
+                          :name :json-echo))))
+           (multiple-value-setq (dispatcher stop-dispatcher dispatcher-error)
+             (make-dispatcher server))
+           (setf client (make-client))
+           (sleep 0.2)
+           (let* ((response (await-response client :get (request-url port "/json")))
+                  (json (response-json response))
+                  (items (gethash "items" json)))
+             (smoke-check "json-response-status" (= (gethash :status response) 200))
+             (smoke-check "json-response-content-type"
+                          (search "application/json" (response-header response "content-type" "")))
+             (smoke-check "json-response-body"
+                          (and (eq (gethash "ok" json) t)
+                               (= (gethash "count" json) 3)
+                               (string= (aref items 0) "one")
+                               (eq (aref items 1) :null)
+                               (null (aref items 2)))))
+           (let* ((payload (json-object "name" "ada"
+                                        "items" (json-array 1 2 3)
+                                        "missing" :null
+                                        "flag" nil))
+                  (response (await-response client :post (request-url port "/echo-json") :json payload))
+                  (json (response-json response))
+                  (items (gethash "items" json)))
+             (smoke-check "json-request-response"
+                          (and (string= (gethash "name" json) "ada")
+                               (= (aref items 0) 1)
+                               (= (aref items 2) 3)
+                               (eq (gethash "missing" json) :null)
+                               (null (gethash "flag" json)))))
+           (let ((output (uiop:run-program
+                          (list "curl" "-sS" "-o" "-" "-w" "\n%{http_code}"
+                                "-H" "content-type: application/json"
+                                "--data" "{bad"
+                                (request-url port "/echo-json"))
+                          :output :string
+                          :error-output :string)))
+             (smoke-check "json-malformed"
+                          (and (search "invalid json body" output)
+                               (search "400" output))
+                          output))
+           (let ((bad-object (make-hash-table)))
+             (setf (gethash :not-a-string bad-object) "bad")
+             (smoke-check "json-object-key-validation"
+                          (handler-case
+                              (progn
+                                (client-request-start client :post (request-url port "/echo-json") :json bad-object)
+                                nil)
+                            (http-library-error () t)))))
+      (when client
+        (free-client client))
+      (when dispatcher
+        (join-dispatcher dispatcher stop-dispatcher dispatcher-error))
+      (when server
+        (stop-server server)
+        (free-server server)))))
+
+(defun run-structured-format-smoke ()
+  (let* ((port 39085)
+         (server nil)
+         (client nil)
+         (dispatcher nil)
+         (stop-dispatcher nil)
+         (dispatcher-error nil))
+    (unwind-protect
+         (progn
+           (setf server
+                 (start-server
+                  :bind (format nil "127.0.0.1:~A" port)
+                  :auto-dispatch nil
+                  :routes
+                  (list
+                   (route :post "/cbor"
+                          (lambda (request)
+                            (let ((payload (request-cbor request)))
+                              (make-cbor-response
+                               (json-object "format" "cbor"
+                                            "name" (gethash "name" payload)
+                                            "items" (gethash "items" payload)))))
+                          :name :cbor)
+                   (route :post "/messagepack"
+                          (lambda (request)
+                            (let ((payload (request-messagepack request)))
+                              (make-messagepack-response
+                               (json-object "format" "messagepack"
+                                            "name" (gethash "name" payload)
+                                            "items" (gethash "items" payload)))))
+                          :name :messagepack)
+                   (route :post "/jsonl"
+                          (lambda (request)
+                            (make-jsonl-response (request-jsonl request)))
+                          :name :jsonl)
+                   (route :post "/ndjson"
+                          (lambda (request)
+                            (make-ndjson-response (request-ndjson request)))
+                          :name :ndjson))))
+           (multiple-value-setq (dispatcher stop-dispatcher dispatcher-error)
+             (make-dispatcher server))
+           (setf client (make-client))
+           (sleep 0.2)
+           (let* ((payload (json-object "name" "ada" "items" (json-array 1 2 3)))
+                  (response (await-response client :post (request-url port "/cbor") :cbor payload))
+                  (cbor (response-cbor response)))
+             (smoke-check "cbor-roundtrip"
+                          (and (string= (gethash "format" cbor) "cbor")
+                               (string= (gethash "name" cbor) "ada")
+                               (= (aref (gethash "items" cbor) 2) 3))))
+           (let* ((payload (json-object "name" "grace" "items" (json-array "a" "b")))
+                  (response (await-response client :post (request-url port "/messagepack") :messagepack payload))
+                  (messagepack (response-messagepack response)))
+             (smoke-check "messagepack-roundtrip"
+                          (and (string= (gethash "format" messagepack) "messagepack")
+                               (string= (gethash "name" messagepack) "grace")
+                               (string= (aref (gethash "items" messagepack) 1) "b"))))
+           (let* ((records (json-array (json-object "n" 1) (json-object "n" 2)))
+                  (response (await-response client :post (request-url port "/jsonl") :jsonl records))
+                  (jsonl (response-jsonl response)))
+             (smoke-check "jsonl-roundtrip"
+                          (and (= (length jsonl) 2)
+                               (= (gethash "n" (aref jsonl 0)) 1)
+                               (= (gethash "n" (aref jsonl 1)) 2))))
+           (let* ((records (json-array (json-object "n" 3) (json-object "n" 4)))
+                  (response (await-response client :post (request-url port "/ndjson") :ndjson records))
+                  (ndjson (response-ndjson response)))
+             (smoke-check "ndjson-roundtrip"
+                          (and (= (length ndjson) 2)
+                               (= (gethash "n" (aref ndjson 0)) 3)
+                               (= (gethash "n" (aref ndjson 1)) 4))))
+           (let ((output (uiop:run-program
+                          (list "curl" "-sS" "-o" "-" "-w" "\n%{http_code}"
+                                "-H" "content-type: application/x-ndjson"
+                                "--data" "{bad"
+                                (request-url port "/ndjson"))
+                          :output :string
+                          :error-output :string)))
+             (smoke-check "ndjson-malformed"
+                          (and (search "invalid ndjson body" output)
+                               (search "400" output))
+                          output)))
       (when client
         (free-client client))
       (when dispatcher
@@ -415,6 +614,8 @@
   (check-http-abi)
   (multiple-value-bind (cert-path key-path) (ensure-test-tls-files)
     (run-http1-smoke)
+    (run-json-smoke)
+    (run-structured-format-smoke)
     (run-https-smoke cert-path key-path)
     (run-http3-smoke cert-path key-path)
     (run-sse-smoke)

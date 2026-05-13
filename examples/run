@@ -13,6 +13,11 @@ Examples:
   routing-and-url-for
   middleware-and-errors
   client-request
+  json-api
+  cbor-api
+  messagepack-api
+  jsonl-api
+  ndjson-api
   streaming-response
   streaming-upload
   static-files

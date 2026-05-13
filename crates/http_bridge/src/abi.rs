@@ -1,6 +1,6 @@
 use core::ffi::c_void;
 
-pub const HTTP_ABI_VERSION: u32 = 8;
+pub const HTTP_ABI_VERSION: u32 = 10;
 
 pub const HTTP_SUCCESS: i32 = 0;
 pub const HTTP_ERROR_NULL_POINTER: i32 = -1;
@@ -22,6 +22,20 @@ pub const HTTP_BODY_NONE: u8 = 0;
 pub const HTTP_BODY_BUFFER: u8 = 1;
 pub const HTTP_BODY_STREAM: u8 = 2;
 pub const HTTP_BODY_WEBSOCKET: u8 = 3;
+pub const HTTP_BODY_JSON: u8 = 4;
+pub const HTTP_BODY_CBOR: u8 = 5;
+pub const HTTP_BODY_MESSAGEPACK: u8 = 6;
+pub const HTTP_BODY_JSONL: u8 = 7;
+pub const HTTP_BODY_NDJSON: u8 = 8;
+
+pub const HTTP_JSON_NULL: u8 = 0;
+pub const HTTP_JSON_BOOL: u8 = 1;
+pub const HTTP_JSON_I64: u8 = 2;
+pub const HTTP_JSON_U64: u8 = 3;
+pub const HTTP_JSON_F64: u8 = 4;
+pub const HTTP_JSON_STRING: u8 = 5;
+pub const HTTP_JSON_ARRAY: u8 = 6;
+pub const HTTP_JSON_OBJECT: u8 = 7;
 
 pub const HTTP_WEBSOCKET_MESSAGE_TEXT: u8 = 1;
 pub const HTTP_WEBSOCKET_MESSAGE_BINARY: u8 = 2;
@@ -39,6 +53,11 @@ pub const HTTP_FEATURE_SERVER: u64 = 1 << 5;
 pub const HTTP_FEATURE_ROUTE_TABLES: u64 = 1 << 6;
 pub const HTTP_FEATURE_NAMED_ROUTES: u64 = 1 << 7;
 pub const HTTP_FEATURE_WEBSOCKET: u64 = 1 << 8;
+pub const HTTP_FEATURE_JSON: u64 = 1 << 9;
+pub const HTTP_FEATURE_CBOR: u64 = 1 << 10;
+pub const HTTP_FEATURE_MESSAGEPACK: u64 = 1 << 11;
+pub const HTTP_FEATURE_JSONL: u64 = 1 << 12;
+pub const HTTP_FEATURE_NDJSON: u64 = 1 << 13;
 
 pub const HTTP_FEATURE_FLAGS: u64 = HTTP_FEATURE_HTTP1
     | HTTP_FEATURE_HTTP2
@@ -48,7 +67,12 @@ pub const HTTP_FEATURE_FLAGS: u64 = HTTP_FEATURE_HTTP1
     | HTTP_FEATURE_SERVER
     | HTTP_FEATURE_ROUTE_TABLES
     | HTTP_FEATURE_NAMED_ROUTES
-    | HTTP_FEATURE_WEBSOCKET;
+    | HTTP_FEATURE_WEBSOCKET
+    | HTTP_FEATURE_JSON
+    | HTTP_FEATURE_CBOR
+    | HTTP_FEATURE_MESSAGEPACK
+    | HTTP_FEATURE_JSONL
+    | HTTP_FEATURE_NDJSON;
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -80,6 +104,64 @@ pub struct HttpError {
 }
 
 #[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct HttpJsonValue {
+    pub kind: u8,
+    pub bool_value: u8,
+    pub i64_value: i64,
+    pub u64_value: u64,
+    pub f64_value: f64,
+    pub string_value: ByteSlice,
+    pub elements: *const HttpJsonValue,
+    pub element_count: usize,
+    pub members: *const HttpJsonMember,
+    pub member_count: usize,
+}
+
+impl HttpJsonValue {
+    pub const fn null() -> Self {
+        Self {
+            kind: HTTP_JSON_NULL,
+            bool_value: 0,
+            i64_value: 0,
+            u64_value: 0,
+            f64_value: 0.0,
+            string_value: ByteSlice {
+                ptr: core::ptr::null(),
+                len: 0,
+            },
+            elements: core::ptr::null(),
+            element_count: 0,
+            members: core::ptr::null(),
+            member_count: 0,
+        }
+    }
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct HttpJsonMember {
+    pub key: ByteSlice,
+    pub value: HttpJsonValue,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct HttpJsonOwnedValue {
+    pub value: HttpJsonValue,
+    pub owner: *mut c_void,
+}
+
+impl HttpJsonOwnedValue {
+    pub const fn null() -> Self {
+        Self {
+            value: HttpJsonValue::null(),
+            owner: core::ptr::null_mut(),
+        }
+    }
+}
+
+#[repr(C)]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct HttpAbiInfo {
     pub abi_version: u32,
@@ -93,6 +175,9 @@ pub struct HttpAbiInfo {
     pub websocket_message_size: usize,
     pub client_request_size: usize,
     pub completion_size: usize,
+    pub json_value_size: usize,
+    pub json_member_size: usize,
+    pub json_owned_value_size: usize,
 }
 
 #[repr(C)]
@@ -103,7 +188,7 @@ pub struct HttpRouteParam {
 }
 
 #[repr(C)]
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct HttpRequestEvent {
     pub request_id: u64,
     pub method: ByteSlice,
@@ -124,10 +209,11 @@ pub struct HttpRequestEvent {
     pub body_kind: u8,
     pub body_stream_id: u64,
     pub body: OwnedBuffer,
+    pub json: HttpJsonOwnedValue,
 }
 
 #[repr(C)]
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct HttpResponse {
     pub status: u16,
     pub headers: *const HttpHeader,
@@ -135,6 +221,7 @@ pub struct HttpResponse {
     pub body_kind: u8,
     pub body_stream_id: u64,
     pub body: ByteSlice,
+    pub json: HttpJsonValue,
 }
 
 #[repr(C)]
@@ -170,7 +257,7 @@ pub struct HttpRouteSpec {
 }
 
 #[repr(C)]
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct HttpClientRequest {
     pub method: ByteSlice,
     pub url: ByteSlice,
@@ -179,12 +266,13 @@ pub struct HttpClientRequest {
     pub body_kind: u8,
     pub body_stream_id: u64,
     pub body: ByteSlice,
+    pub json: HttpJsonValue,
     pub response_body_mode: u8,
     pub timeout_ms: u64,
 }
 
 #[repr(C)]
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct HttpCompletion {
     pub operation_id: u64,
     pub completion_kind: u8,
@@ -194,6 +282,7 @@ pub struct HttpCompletion {
     pub body_kind: u8,
     pub body_stream_id: u64,
     pub body: OwnedBuffer,
+    pub json: HttpJsonOwnedValue,
     pub error: HttpError,
 }
 

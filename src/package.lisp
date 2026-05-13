@@ -11,10 +11,15 @@
    #:+http-feature-streaming+
    #:+http-feature-client+
     #:+http-feature-server+
-    #:+http-feature-route-tables+
-    #:+http-feature-named-routes+
-    #:+http-feature-websocket+
-    #:+required-http-features+
+     #:+http-feature-route-tables+
+     #:+http-feature-named-routes+
+      #:+http-feature-websocket+
+      #:+http-feature-json+
+      #:+http-feature-cbor+
+      #:+http-feature-messagepack+
+      #:+http-feature-jsonl+
+      #:+http-feature-ndjson+
+      #:+required-http-features+
     #:+http-websocket-message-text+
     #:+http-websocket-message-binary+
     #:+http-websocket-message-ping+
@@ -26,8 +31,11 @@
    #:byte-slice
    #:owned-buffer
    #:http-header
-   #:http-error
-   #:http-abi-info
+    #:http-error
+    #:http-json-value
+    #:http-json-member
+    #:http-json-owned-value
+    #:http-abi-info
    #:http-request-event
    #:http-response
    #:http-server-config
@@ -86,9 +94,24 @@
    #:handle-next-request
    #:request-event->request-map
    #:response-map->response-struct
-   #:make-http-stream
-   #:stream-body
-   #:stream-write
+    #:make-http-stream
+    #:stream-body
+     #:json-body
+     #:json-body-p
+     #:json-body-value
+     #:cbor-body
+     #:cbor-body-p
+     #:cbor-body-value
+     #:messagepack-body
+     #:messagepack-body-p
+     #:messagepack-body-value
+     #:jsonl-body
+     #:jsonl-body-p
+     #:jsonl-body-value
+     #:ndjson-body
+     #:ndjson-body-p
+     #:ndjson-body-value
+     #:stream-write
    #:stream-finish
    #:stream-cancel
    #:stream-poll
@@ -110,9 +133,14 @@
    #:defroute
    #:set-routes
    #:url-for
-   #:make-response
-   #:request-header
-   #:response-header
+     #:make-response
+     #:make-json-response
+     #:make-cbor-response
+     #:make-messagepack-response
+     #:make-jsonl-response
+     #:make-ndjson-response
+     #:request-header
+    #:response-header
    #:request-cookie
    #:set-cookie
    #:use-middleware
@@ -120,9 +148,19 @@
    #:static-file-response
    #:file-body
    #:directory-static-handler
-   #:request-body
-   #:read-request-body
-   #:response-body
+     #:request-body
+     #:request-json
+     #:request-cbor
+     #:request-messagepack
+     #:request-jsonl
+     #:request-ndjson
+     #:read-request-body
+     #:response-body
+     #:response-json
+     #:response-cbor
+     #:response-messagepack
+     #:response-jsonl
+     #:response-ndjson
    #:query-param
    #:query-params
    #:request-query-params

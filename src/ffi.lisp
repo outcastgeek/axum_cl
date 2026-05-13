@@ -3,7 +3,7 @@
 
 (in-package #:http-lisp)
 
-(defconstant +expected-http-abi-version+ 8)
+(defconstant +expected-http-abi-version+ 10)
 
 (defconstant +http-feature-http1+ (ash 1 0))
 (defconstant +http-feature-http2+ (ash 1 1))
@@ -14,6 +14,11 @@
 (defconstant +http-feature-route-tables+ (ash 1 6))
 (defconstant +http-feature-named-routes+ (ash 1 7))
 (defconstant +http-feature-websocket+ (ash 1 8))
+(defconstant +http-feature-json+ (ash 1 9))
+(defconstant +http-feature-cbor+ (ash 1 10))
+(defconstant +http-feature-messagepack+ (ash 1 11))
+(defconstant +http-feature-jsonl+ (ash 1 12))
+(defconstant +http-feature-ndjson+ (ash 1 13))
 
 (defconstant +required-http-features+
   (logior +http-feature-http1+
@@ -24,7 +29,12 @@
           +http-feature-server+
           +http-feature-route-tables+
           +http-feature-named-routes+
-          +http-feature-websocket+))
+          +http-feature-websocket+
+          +http-feature-json+
+          +http-feature-cbor+
+          +http-feature-messagepack+
+          +http-feature-jsonl+
+          +http-feature-ndjson+))
 
 (defconstant +http-success+ 0)
 (defconstant +http-error-null-pointer+ -1)
@@ -46,6 +56,19 @@
 (defconstant +http-body-buffer+ 1)
 (defconstant +http-body-stream+ 2)
 (defconstant +http-body-websocket+ 3)
+(defconstant +http-body-json+ 4)
+(defconstant +http-body-cbor+ 5)
+(defconstant +http-body-messagepack+ 6)
+(defconstant +http-body-jsonl+ 7)
+(defconstant +http-body-ndjson+ 8)
+(defconstant +http-json-null+ 0)
+(defconstant +http-json-bool+ 1)
+(defconstant +http-json-i64+ 2)
+(defconstant +http-json-u64+ 3)
+(defconstant +http-json-f64+ 4)
+(defconstant +http-json-string+ 5)
+(defconstant +http-json-array+ 6)
+(defconstant +http-json-object+ 7)
 (defconstant +http-websocket-message-text+ 1)
 (defconstant +http-websocket-message-binary+ 2)
 (defconstant +http-websocket-message-ping+ 3)
@@ -70,6 +93,26 @@
   (code :int32)
   (message (:struct owned-buffer)))
 
+(cffi:defcstruct http-json-value
+  (kind :uint8)
+  (bool-value :uint8)
+  (i64-value :int64)
+  (u64-value :uint64)
+  (f64-value :double)
+  (string-value (:struct byte-slice))
+  (elements :pointer)
+  (element-count :size)
+  (members :pointer)
+  (member-count :size))
+
+(cffi:defcstruct http-json-member
+  (key (:struct byte-slice))
+  (value (:struct http-json-value)))
+
+(cffi:defcstruct http-json-owned-value
+  (value (:struct http-json-value))
+  (owner :pointer))
+
 (cffi:defcstruct http-abi-info
   (abi-version :uint32)
   (feature-flags :uint64)
@@ -81,7 +124,10 @@
   (stream-chunk-size :size)
   (websocket-message-size :size)
   (client-request-size :size)
-  (completion-size :size))
+  (completion-size :size)
+  (json-value-size :size)
+  (json-member-size :size)
+  (json-owned-value-size :size))
 
 (cffi:defcstruct http-route-param
   (name (:struct byte-slice))
@@ -106,7 +152,8 @@
   (header-count :size)
   (body-kind :uint8)
   (body-stream-id :uint64)
-  (body (:struct owned-buffer)))
+  (body (:struct owned-buffer))
+  (json (:struct http-json-owned-value)))
 
 (cffi:defcstruct http-response
   (status :uint16)
@@ -114,7 +161,8 @@
   (header-count :size)
   (body-kind :uint8)
   (body-stream-id :uint64)
-  (body (:struct byte-slice)))
+  (body (:struct byte-slice))
+  (json (:struct http-json-value)))
 
 (cffi:defcstruct http-stream-chunk
   (stream-id :uint64)
@@ -147,6 +195,7 @@
   (body-kind :uint8)
   (body-stream-id :uint64)
   (body (:struct byte-slice))
+  (json (:struct http-json-value))
   (response-body-mode :uint8)
   (timeout-ms :uint64))
 
@@ -159,6 +208,7 @@
   (body-kind :uint8)
   (body-stream-id :uint64)
   (body (:struct owned-buffer))
+  (json (:struct http-json-owned-value))
   (error (:struct http-error)))
 
 (cffi:defcstruct http-server-config
@@ -198,6 +248,7 @@
 (cffi:defcfun ("http_completion_poll" %http-completion-poll) :int32 (client :pointer) (out :pointer))
 (cffi:defcfun ("http_completion_wait" %http-completion-wait) :int32 (client :pointer) (timeout-ms :uint64) (out :pointer))
 (cffi:defcfun ("http_completion_free" %http-completion-free) :void (completion :pointer))
+(cffi:defcfun ("http_json_owned_value_free" %http-json-owned-value-free) :void (value :pointer))
 (cffi:defcfun ("http_stream_new" %http-stream-new) :int32 (out-stream-id :pointer))
 (cffi:defcfun ("http_stream_poll" %http-stream-poll) :int32 (stream-id :uint64) (out :pointer))
 (cffi:defcfun ("http_stream_wait" %http-stream-wait) :int32 (stream-id :uint64) (timeout-ms :uint64) (out :pointer))
@@ -263,7 +314,10 @@
     (stream-chunk-size http-stream-chunk)
     (websocket-message-size http-websocket-message)
     (client-request-size http-client-request)
-    (completion-size http-completion)))
+    (completion-size http-completion)
+    (json-value-size http-json-value)
+    (json-member-size http-json-member)
+    (json-owned-value-size http-json-owned-value)))
 
 (defvar *ffi-string-pointers* nil)
 (defvar *ffi-array-pointers* nil)
@@ -326,7 +380,10 @@
         :stream-chunk-size (%http-abi-slot info 'stream-chunk-size)
         :websocket-message-size (%http-abi-slot info 'websocket-message-size)
         :client-request-size (%http-abi-slot info 'client-request-size)
-        :completion-size (%http-abi-slot info 'completion-size)))
+        :completion-size (%http-abi-slot info 'completion-size)
+        :json-value-size (%http-abi-slot info 'json-value-size)
+        :json-member-size (%http-abi-slot info 'json-member-size)
+        :json-owned-value-size (%http-abi-slot info 'json-owned-value-size)))
 
 (defun read-http-abi-info ()
   (cffi:with-foreign-object (info '(:struct http-abi-info))
@@ -443,6 +500,152 @@
           do (setf (gethash name params) value))
     params))
 
+(defun %http-json-value->lisp (json)
+  (let ((kind (cffi:foreign-slot-value json '(:struct http-json-value) 'kind)))
+    (cond
+      ((= kind +http-json-null+) :null)
+      ((= kind +http-json-bool+)
+       (not (zerop (cffi:foreign-slot-value json '(:struct http-json-value) 'bool-value))))
+      ((= kind +http-json-i64+)
+       (cffi:foreign-slot-value json '(:struct http-json-value) 'i64-value))
+      ((= kind +http-json-u64+)
+       (cffi:foreign-slot-value json '(:struct http-json-value) 'u64-value))
+      ((= kind +http-json-f64+)
+       (cffi:foreign-slot-value json '(:struct http-json-value) 'f64-value))
+      ((= kind +http-json-string+)
+       (%byte-slice->string (cffi:foreign-slot-pointer json '(:struct http-json-value) 'string-value)))
+      ((= kind +http-json-array+)
+       (let* ((count (cffi:foreign-slot-value json '(:struct http-json-value) 'element-count))
+              (elements (cffi:foreign-slot-value json '(:struct http-json-value) 'elements))
+              (values (make-array count)))
+         (loop for index below count
+               for element = (cffi:mem-aptr elements '(:struct http-json-value) index)
+               do (setf (aref values index) (%http-json-value->lisp element)))
+         values))
+      ((= kind +http-json-object+)
+       (let* ((count (cffi:foreign-slot-value json '(:struct http-json-value) 'member-count))
+              (members (cffi:foreign-slot-value json '(:struct http-json-value) 'members))
+              (object (make-hash-table :test 'equal)))
+         (loop for index below count
+               for member = (cffi:mem-aptr members '(:struct http-json-member) index)
+               for key = (%byte-slice->string (cffi:foreign-slot-pointer member '(:struct http-json-member) 'key))
+               for value = (%http-json-value->lisp (cffi:foreign-slot-pointer member '(:struct http-json-member) 'value))
+               do (setf (gethash key object) value))
+         object))
+      (t (error 'http-library-error :message (format nil "Unknown JSON ABI value kind: ~A" kind))))))
+
+(defun %http-json-owned-value->lisp (json)
+  (%http-json-value->lisp (cffi:foreign-slot-pointer json '(:struct http-json-owned-value) 'value)))
+
+(defun %structured-body-key (body-kind)
+  (cond
+    ((= body-kind +http-body-json+) :json)
+    ((= body-kind +http-body-cbor+) :cbor)
+    ((= body-kind +http-body-messagepack+) :messagepack)
+    ((= body-kind +http-body-jsonl+) :jsonl)
+    ((= body-kind +http-body-ndjson+) :ndjson)
+    (t nil)))
+
+(defun %structured-body-kind-p (body-kind)
+  (not (null (%structured-body-key body-kind))))
+
+(defconstant +json-i64-min+ (- (ash 1 63)))
+(defconstant +json-i64-max+ (1- (ash 1 63)))
+(defconstant +json-u64-max+ (1- (ash 1 64)))
+
+(defun %clear-json-value (json)
+  (setf (cffi:foreign-slot-value json '(:struct http-json-value) 'kind) +http-json-null+
+        (cffi:foreign-slot-value json '(:struct http-json-value) 'bool-value) 0
+        (cffi:foreign-slot-value json '(:struct http-json-value) 'i64-value) 0
+        (cffi:foreign-slot-value json '(:struct http-json-value) 'u64-value) 0
+        (cffi:foreign-slot-value json '(:struct http-json-value) 'f64-value) 0d0
+        (cffi:foreign-slot-value json '(:struct http-json-value) 'elements) (cffi:null-pointer)
+        (cffi:foreign-slot-value json '(:struct http-json-value) 'element-count) 0
+        (cffi:foreign-slot-value json '(:struct http-json-value) 'members) (cffi:null-pointer)
+        (cffi:foreign-slot-value json '(:struct http-json-value) 'member-count) 0)
+  (%set-byte-slice-bytes (cffi:foreign-slot-pointer json '(:struct http-json-value) 'string-value) #())
+  json)
+
+(defun %proper-list-length (value)
+  (loop with tail = value
+        for length from 0
+        do (cond
+             ((null tail) (return length))
+             ((consp tail) (setf tail (cdr tail)))
+             (t (error 'http-library-error :message "JSON arrays require proper lists.")))))
+
+(defun %json-object-key (key)
+  (unless (stringp key)
+    (error 'http-library-error :message "JSON object keys must be strings."))
+  key)
+
+(defun %fill-json-array (json elements count element-at)
+  (declare (ignore elements))
+  (let ((element-pointer (if (zerop count)
+                             (cffi:null-pointer)
+                             (cffi:foreign-alloc '(:struct http-json-value) :count count))))
+    (unless (zerop count)
+      (push element-pointer *ffi-array-pointers*)
+      (loop for index below count
+            for element-json = (cffi:mem-aptr element-pointer '(:struct http-json-value) index)
+            do (%fill-json-value (funcall element-at index) element-json)))
+    (setf (cffi:foreign-slot-value json '(:struct http-json-value) 'kind) +http-json-array+
+          (cffi:foreign-slot-value json '(:struct http-json-value) 'elements) element-pointer
+          (cffi:foreign-slot-value json '(:struct http-json-value) 'element-count) count)))
+
+(defun %fill-json-object (json table)
+  (let* ((count (hash-table-count table))
+         (member-pointer (if (zerop count)
+                             (cffi:null-pointer)
+                             (cffi:foreign-alloc '(:struct http-json-member) :count count))))
+    (unless (zerop count)
+      (push member-pointer *ffi-array-pointers*)
+      (let ((index 0))
+        (maphash (lambda (key value)
+                   (let ((member (cffi:mem-aptr member-pointer '(:struct http-json-member) index)))
+                     (%set-byte-slice (cffi:foreign-slot-pointer member '(:struct http-json-member) 'key)
+                                      (%json-object-key key))
+                     (%fill-json-value value (cffi:foreign-slot-pointer member '(:struct http-json-member) 'value))
+                     (incf index)))
+                 table)))
+    (setf (cffi:foreign-slot-value json '(:struct http-json-value) 'kind) +http-json-object+
+          (cffi:foreign-slot-value json '(:struct http-json-value) 'members) member-pointer
+          (cffi:foreign-slot-value json '(:struct http-json-value) 'member-count) count)))
+
+(defun %fill-json-value (value json)
+  (%clear-json-value json)
+  (cond
+    ((eq value :null)
+     (setf (cffi:foreign-slot-value json '(:struct http-json-value) 'kind) +http-json-null+))
+    ((eq value t)
+     (setf (cffi:foreign-slot-value json '(:struct http-json-value) 'kind) +http-json-bool+
+           (cffi:foreign-slot-value json '(:struct http-json-value) 'bool-value) 1))
+    ((null value)
+     (setf (cffi:foreign-slot-value json '(:struct http-json-value) 'kind) +http-json-bool+))
+    ((integerp value)
+     (cond
+       ((<= +json-i64-min+ value +json-i64-max+)
+        (setf (cffi:foreign-slot-value json '(:struct http-json-value) 'kind) +http-json-i64+
+              (cffi:foreign-slot-value json '(:struct http-json-value) 'i64-value) value))
+       ((<= 0 value +json-u64-max+)
+        (setf (cffi:foreign-slot-value json '(:struct http-json-value) 'kind) +http-json-u64+
+              (cffi:foreign-slot-value json '(:struct http-json-value) 'u64-value) value))
+       (t (error 'http-library-error :message "JSON integers must fit in signed or unsigned 64-bit range."))))
+    ((floatp value)
+     (setf (cffi:foreign-slot-value json '(:struct http-json-value) 'kind) +http-json-f64+
+           (cffi:foreign-slot-value json '(:struct http-json-value) 'f64-value) (coerce value 'double-float)))
+    ((stringp value)
+     (setf (cffi:foreign-slot-value json '(:struct http-json-value) 'kind) +http-json-string+)
+     (%set-byte-slice (cffi:foreign-slot-pointer json '(:struct http-json-value) 'string-value) value))
+    ((hash-table-p value)
+     (%fill-json-object json value))
+    ((vectorp value)
+     (%fill-json-array json value (length value) (lambda (index) (aref value index))))
+    ((consp value)
+     (%fill-json-array json value (%proper-list-length value) (lambda (index) (nth index value))))
+    (t (error 'http-library-error :message (format nil "Unsupported JSON value: ~S" value))))
+  json)
+
 (defun ffi-server-new ()
   (unless *http-library* (load-http-library))
   (cffi:with-foreign-object (out :pointer)
@@ -531,7 +734,8 @@
   (let ((header-pointer (cffi:foreign-slot-value event '(:struct http-request-event) 'headers))
         (header-count (cffi:foreign-slot-value event '(:struct http-request-event) 'header-count))
         (param-pointer (cffi:foreign-slot-value event '(:struct http-request-event) 'route-params))
-        (param-count (cffi:foreign-slot-value event '(:struct http-request-event) 'route-param-count)))
+        (param-count (cffi:foreign-slot-value event '(:struct http-request-event) 'route-param-count))
+        (body-kind (cffi:foreign-slot-value event '(:struct http-request-event) 'body-kind)))
     (list :request-id (cffi:foreign-slot-value event '(:struct http-request-event) 'request-id)
           :method (%byte-slice->string (cffi:foreign-slot-pointer event '(:struct http-request-event) 'method))
           :uri (%byte-slice->string (cffi:foreign-slot-pointer event '(:struct http-request-event) 'uri))
@@ -546,9 +750,13 @@
           :handler-id (cffi:foreign-slot-value event '(:struct http-request-event) 'handler-id)
           :path-params (%copy-route-params param-pointer param-count)
           :headers (%copy-headers header-pointer header-count)
-          :body-kind (cffi:foreign-slot-value event '(:struct http-request-event) 'body-kind)
+          :body-kind body-kind
           :body-stream-id (cffi:foreign-slot-value event '(:struct http-request-event) 'body-stream-id)
-          :body (%owned-buffer->bytes (cffi:foreign-slot-pointer event '(:struct http-request-event) 'body)))))
+          :body (%owned-buffer->bytes (cffi:foreign-slot-pointer event '(:struct http-request-event) 'body))
+          :structured-body-key (%structured-body-key body-kind)
+          :structured-body (when (%structured-body-kind-p body-kind)
+                             (%http-json-owned-value->lisp
+                              (cffi:foreign-slot-pointer event '(:struct http-request-event) 'json))))))
 
 (defun %poll-or-wait-request-event (server-pointer wait timeout-ms)
   (cffi:with-foreign-object (event '(:struct http-request-event))
@@ -585,11 +793,16 @@
 
 (defun %response-body-values (body)
   (cond
-    ((null body) (values +http-body-none+ 0 #()))
-    ((stream-body-p body) (values +http-body-stream+ (stream-body-stream-id body) #()))
+    ((null body) (values +http-body-none+ 0 #() nil))
+    ((json-body-p body) (values +http-body-json+ 0 #() (json-body-value body)))
+    ((cbor-body-p body) (values +http-body-cbor+ 0 #() (cbor-body-value body)))
+    ((messagepack-body-p body) (values +http-body-messagepack+ 0 #() (messagepack-body-value body)))
+    ((jsonl-body-p body) (values +http-body-jsonl+ 0 #() (jsonl-body-value body)))
+    ((ndjson-body-p body) (values +http-body-ndjson+ 0 #() (ndjson-body-value body)))
+    ((stream-body-p body) (values +http-body-stream+ (stream-body-stream-id body) #() nil))
     ((file-body-p body) (%response-body-values (%read-file-bytes (file-body-path body))))
-    ((stringp body) (values +http-body-buffer+ 0 (%ffi-string-to-bytes body)))
-    ((typep body '(vector (unsigned-byte 8))) (values +http-body-buffer+ 0 body))
+    ((stringp body) (values +http-body-buffer+ 0 (%ffi-string-to-bytes body) nil))
+    ((typep body '(vector (unsigned-byte 8))) (values +http-body-buffer+ 0 body nil))
     (t (%response-body-values (princ-to-string body)))))
 
 (defun %fill-response-struct (response response-pointer)
@@ -606,14 +819,17 @@
             do (progn
                  (%set-byte-slice (cffi:foreign-slot-pointer header '(:struct http-header) 'name) name)
                  (%set-byte-slice (cffi:foreign-slot-pointer header '(:struct http-header) 'value) value))))
-    (multiple-value-bind (body-kind body-stream-id body-bytes)
+    (multiple-value-bind (body-kind body-stream-id body-bytes json-value)
         (%response-body-values (gethash :body response))
       (setf (cffi:foreign-slot-value response-pointer '(:struct http-response) 'status) (gethash :status response 200)
             (cffi:foreign-slot-value response-pointer '(:struct http-response) 'headers) header-pointer
             (cffi:foreign-slot-value response-pointer '(:struct http-response) 'header-count) header-count
             (cffi:foreign-slot-value response-pointer '(:struct http-response) 'body-kind) body-kind
             (cffi:foreign-slot-value response-pointer '(:struct http-response) 'body-stream-id) body-stream-id)
-      (%set-byte-slice-bytes (cffi:foreign-slot-pointer response-pointer '(:struct http-response) 'body) body-bytes))))
+      (%set-byte-slice-bytes (cffi:foreign-slot-pointer response-pointer '(:struct http-response) 'body) body-bytes)
+      (if (%structured-body-kind-p body-kind)
+          (%fill-json-value json-value (cffi:foreign-slot-pointer response-pointer '(:struct http-response) 'json))
+          (%clear-json-value (cffi:foreign-slot-pointer response-pointer '(:struct http-response) 'json))))))
 
 (defun %call-with-response-struct (response thunk)
   (let ((*ffi-string-pointers* nil)
@@ -682,39 +898,52 @@
            (%set-headers request '(:struct http-client-request) headers)
            (%set-byte-slice (cffi:foreign-slot-pointer request '(:struct http-client-request) 'method) (string-upcase (string method)))
            (%set-byte-slice (cffi:foreign-slot-pointer request '(:struct http-client-request) 'url) url)
-           (multiple-value-bind (body-kind body-stream-id body-bytes) (%response-body-values body)
-             (setf (cffi:foreign-slot-value request '(:struct http-client-request) 'body-kind) body-kind
-                   (cffi:foreign-slot-value request '(:struct http-client-request) 'body-stream-id) body-stream-id
-                   (cffi:foreign-slot-value request '(:struct http-client-request) 'response-body-mode) response-body-mode
-                   (cffi:foreign-slot-value request '(:struct http-client-request) 'timeout-ms) timeout-ms)
-             (%set-byte-slice-bytes (cffi:foreign-slot-pointer request '(:struct http-client-request) 'body) body-bytes))
-           (%ffi-check-http-code (%http-client-request-start client-pointer request operation-id) "http_client_request_start")
+            (multiple-value-bind (body-kind body-stream-id body-bytes json-value) (%response-body-values body)
+              (setf (cffi:foreign-slot-value request '(:struct http-client-request) 'body-kind) body-kind
+                    (cffi:foreign-slot-value request '(:struct http-client-request) 'body-stream-id) body-stream-id
+                    (cffi:foreign-slot-value request '(:struct http-client-request) 'response-body-mode) response-body-mode
+                    (cffi:foreign-slot-value request '(:struct http-client-request) 'timeout-ms) timeout-ms)
+              (%set-byte-slice-bytes (cffi:foreign-slot-pointer request '(:struct http-client-request) 'body) body-bytes)
+              (if (%structured-body-kind-p body-kind)
+                  (%fill-json-value json-value (cffi:foreign-slot-pointer request '(:struct http-client-request) 'json))
+                  (%clear-json-value (cffi:foreign-slot-pointer request '(:struct http-client-request) 'json))))
+            (%ffi-check-http-code (%http-client-request-start client-pointer request operation-id) "http_client_request_start")
            (cffi:mem-ref operation-id :uint64))
       (dolist (pointer *ffi-string-pointers*) (cffi:foreign-string-free pointer))
       (dolist (pointer *ffi-buffer-pointers*) (cffi:foreign-free pointer))
       (dolist (pointer *ffi-array-pointers*) (cffi:foreign-free pointer)))))
 
 (defun completion->response-map (completion)
-  (let ((response (make-hash-table :test 'eq)))
+  (let ((response (make-hash-table :test 'eq))
+        (body-kind (getf completion :body-kind))
+        (structured-key (getf completion :structured-body-key)))
     (setf (gethash :operation-id response) (getf completion :operation-id)
           (gethash :status response) (getf completion :status)
           (gethash :headers response) (getf completion :headers))
     (setf (gethash :body response)
-          (if (= (getf completion :body-kind) +http-body-stream+)
-              (stream-body (getf completion :body-stream-id))
-              (getf completion :body)))
+          (cond
+            ((= body-kind +http-body-stream+) (stream-body (getf completion :body-stream-id)))
+            (structured-key (getf completion :structured-body))
+            (t (getf completion :body))))
+    (when structured-key
+      (setf (gethash structured-key response) (getf completion :structured-body)))
     response))
 
 (defun %completion->plist (completion)
   (let ((kind (cffi:foreign-slot-value completion '(:struct http-completion) 'completion-kind)))
     (if (= kind 1)
-        (list :operation-id (cffi:foreign-slot-value completion '(:struct http-completion) 'operation-id)
-              :status (cffi:foreign-slot-value completion '(:struct http-completion) 'status)
-              :headers (%copy-headers (cffi:foreign-slot-value completion '(:struct http-completion) 'headers)
-                                      (cffi:foreign-slot-value completion '(:struct http-completion) 'header-count))
-              :body-kind (cffi:foreign-slot-value completion '(:struct http-completion) 'body-kind)
-              :body-stream-id (cffi:foreign-slot-value completion '(:struct http-completion) 'body-stream-id)
-              :body (%owned-buffer->bytes (cffi:foreign-slot-pointer completion '(:struct http-completion) 'body)))
+        (let ((body-kind (cffi:foreign-slot-value completion '(:struct http-completion) 'body-kind)))
+          (list :operation-id (cffi:foreign-slot-value completion '(:struct http-completion) 'operation-id)
+                :status (cffi:foreign-slot-value completion '(:struct http-completion) 'status)
+                :headers (%copy-headers (cffi:foreign-slot-value completion '(:struct http-completion) 'headers)
+                                        (cffi:foreign-slot-value completion '(:struct http-completion) 'header-count))
+                :body-kind body-kind
+                :body-stream-id (cffi:foreign-slot-value completion '(:struct http-completion) 'body-stream-id)
+                :body (%owned-buffer->bytes (cffi:foreign-slot-pointer completion '(:struct http-completion) 'body))
+                :structured-body-key (%structured-body-key body-kind)
+                :structured-body (when (%structured-body-kind-p body-kind)
+                                   (%http-json-owned-value->lisp
+                                    (cffi:foreign-slot-pointer completion '(:struct http-completion) 'json)))))
         (let* ((error-pointer (cffi:foreign-slot-pointer completion '(:struct http-completion) 'error))
                (message (%owned-buffer->bytes (cffi:foreign-slot-pointer error-pointer '(:struct http-error) 'message))))
           (error 'http-library-error

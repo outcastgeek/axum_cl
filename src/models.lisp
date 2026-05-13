@@ -55,6 +55,21 @@
 (defstruct (stream-body (:constructor stream-body (stream-id)))
   stream-id)
 
+(defstruct (json-body (:constructor json-body (value)))
+  value)
+
+(defstruct (cbor-body (:constructor cbor-body (value)))
+  value)
+
+(defstruct (messagepack-body (:constructor messagepack-body (value)))
+  value)
+
+(defstruct (jsonl-body (:constructor jsonl-body (value)))
+  value)
+
+(defstruct (ndjson-body (:constructor ndjson-body (value)))
+  value)
+
 (defun %read-file-bytes (path)
   (with-open-file (stream path :direction :input :element-type '(unsigned-byte 8))
     (let* ((length (file-length stream))

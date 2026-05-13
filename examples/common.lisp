@@ -61,6 +61,15 @@
           do (setf (gethash (string-downcase (string name)) headers) value))
     headers))
 
+(defun json-object (&rest pairs)
+  (let ((object (make-hash-table :test 'equal)))
+    (loop for (name value) on pairs by #'cddr
+          do (setf (gethash name object) value))
+    object))
+
+(defun json-array (&rest values)
+  (coerce values 'vector))
+
 (defun response-with-content-type (content-type body &key (status 200) headers)
   (let ((response-headers (or headers (make-hash-table :test 'equal))))
     (setf (gethash "content-type" response-headers) content-type)

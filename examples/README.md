@@ -26,6 +26,11 @@ sbcl --script examples/basic-server.lisp
 | Routing and URL generation | `./examples/run routing-and-url-for` | `http://127.0.0.1:3001/users/7` and `/links` |
 | Middleware and errors | `./examples/run middleware-and-errors` | `curl -i http://127.0.0.1:3002/ok` and `/boom` |
 | Client request | `./examples/run client-request` | Runs and exits after printing response status/body |
+| JSON API | `./examples/run json-api` | `curl http://127.0.0.1:3009/status` and `POST /echo` with JSON |
+| CBOR API | `./examples/run cbor-api` | `curl -s http://127.0.0.1:3014/status \| xxd -p` |
+| MessagePack API | `./examples/run messagepack-api` | `curl -s http://127.0.0.1:3015/status \| xxd -p` |
+| JSONL API | `./examples/run jsonl-api` | `curl http://127.0.0.1:3016/records` |
+| NDJSON API | `./examples/run ndjson-api` | `curl http://127.0.0.1:3017/records` |
 | Streaming response | `./examples/run streaming-response` | `curl -N http://127.0.0.1:3004/events` |
 | Streaming upload | `./examples/run streaming-upload` | `curl -X POST --data 'hello' http://127.0.0.1:3005/upload` |
 | Static files | `./examples/run static-files` | `http://127.0.0.1:3006/static/hello.txt` |

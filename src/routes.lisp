@@ -352,6 +352,11 @@
           (gethash :headers request) (getf event :headers)
           (gethash :%handler-id request) (getf event :handler-id))
     (cond
+      ((%structured-body-kind-p body-kind)
+       (let ((body (getf event :structured-body))
+             (key (getf event :structured-body-key)))
+         (setf (gethash :body request) body
+               (gethash key request) body)))
       ((= body-kind +http-body-buffer+)
        (setf (gethash :body request) (getf event :body)))
       ((= body-kind +http-body-stream+)
