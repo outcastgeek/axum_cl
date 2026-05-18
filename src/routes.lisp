@@ -348,6 +348,7 @@
           (gethash :route-table-version request) (getf event :route-table-version)
           (gethash :route-id request) route-id
           (gethash :route-name request) (%route-name-for-id server route-id)
+          (gethash :trace-span-id request) (getf event :trace-span-id)
           (gethash :path-params request) (getf event :path-params)
           (gethash :headers request) (getf event :headers)
           (gethash :%handler-id request) (getf event :handler-id))

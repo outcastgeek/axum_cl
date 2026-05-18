@@ -28,6 +28,7 @@ use tokio::runtime::{Builder, Runtime};
 use tokio::sync::{mpsc, oneshot};
 
 mod abi;
+mod trace_bridge;
 pub use abi::*;
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
@@ -61,6 +62,7 @@ struct RequestRecord {
     route_table_version: u64,
     route_id: u64,
     handler_id: u64,
+    trace_span_id: u64,
     route_params: Vec<(Vec<u8>, Vec<u8>)>,
     headers: Vec<(Vec<u8>, Vec<u8>)>,
     body_kind: u8,
@@ -138,6 +140,8 @@ impl HttpServer {
             .build()
             .map_err(|_| HTTP_ERROR_RUNTIME)?;
 
+        tracing::info!(target: "http_lisp.server", "http.server.new");
+
         Ok(Self {
             inner: Arc::new(ServerInner::default()),
             runtime,
@@ -194,6 +198,8 @@ impl HttpClient {
             .http2_keep_alive_interval(Duration::from_secs(30))
             .build()
             .map_err(|_| HTTP_ERROR_RUNTIME)?;
+
+        tracing::info!(target: "http_lisp.client", "http.client.new");
 
         Ok(Self {
             inner: Arc::new(ClientInner {
@@ -295,6 +301,7 @@ fn get_stream(stream_id: u64) -> Result<Arc<StreamInner>, i32> {
 }
 
 fn queue_stream_chunk(stream_id: u64, record: StreamChunkRecord) -> i32 {
+    tracing::trace!(target: "http_lisp.stream", stream_id, chunk_kind = record.chunk_kind, operation_id = record.operation_id, "http.stream.chunk.queue");
     let stream = match get_stream(stream_id) {
         Ok(stream) => stream,
         Err(code) => return code,
@@ -313,6 +320,7 @@ fn create_stream() -> Result<u64, i32> {
     let stream = Arc::new(StreamInner::default());
     let mut streams = streams().lock().map_err(|_| HTTP_ERROR_LOCK_POISONED)?;
     streams.insert(stream_id, stream);
+    tracing::debug!(target: "http_lisp.stream", stream_id, "http.stream.created");
     Ok(stream_id)
 }
 
@@ -338,6 +346,7 @@ fn create_websocket() -> Result<(u64, mpsc::UnboundedReceiver<WebSocketOutgoingM
 }
 
 fn queue_websocket_message(websocket_id: u64, record: WebSocketMessageRecord) -> i32 {
+    tracing::trace!(target: "http_lisp.websocket", websocket_id, message_kind = record.message_kind, "http.websocket.message.queue");
     let websocket = match get_websocket(websocket_id) {
         Ok(websocket) => websocket,
         Err(code) => return code,
@@ -543,6 +552,14 @@ impl HttpAbiInfo {
             json_value_size: size_of::<HttpJsonValue>(),
             json_member_size: size_of::<HttpJsonMember>(),
             json_owned_value_size: size_of::<HttpJsonOwnedValue>(),
+            trace_value_size: size_of::<HttpTraceValue>(),
+            trace_field_size: size_of::<HttpTraceField>(),
+            trace_record_size: size_of::<HttpTraceRecord>(),
+            trace_owned_record_size: size_of::<HttpTraceOwnedRecord>(),
+            trace_config_size: size_of::<HttpTraceConfig>(),
+            trace_state_size: size_of::<HttpTraceState>(),
+            trace_emit_event_size: size_of::<HttpTraceEmitEvent>(),
+            trace_emit_span_size: size_of::<HttpTraceEmitSpan>(),
         }
     }
 }
@@ -1122,6 +1139,7 @@ fn record_to_event(record: RequestRecord, out: *mut HttpRequestEvent) -> i32 {
         route_table_version: record.route_table_version,
         route_id: record.route_id,
         handler_id: record.handler_id,
+        trace_span_id: record.trace_span_id,
         route_params: allocation.route_params.as_ptr(),
         route_param_count: allocation.route_params.len(),
         headers: allocation.headers.as_ptr(),
@@ -1589,6 +1607,7 @@ async fn handle_websocket_request(
         route_table_version,
         route_id: route.route_id,
         handler_id: route.handler_id,
+        trace_span_id: 0,
         route_params,
         headers,
         body_kind: HTTP_BODY_WEBSOCKET,
@@ -1647,13 +1666,26 @@ async fn handle_http_request(
     let request = Request::from_parts(parts, body);
     let request_id = state.inner.next_request_id.fetch_add(1, Ordering::Relaxed);
     state.inner.total_requests.fetch_add(1, Ordering::Relaxed);
-    let method = request.method().as_str().as_bytes().to_vec();
+    let method_string = request.method().as_str().to_owned();
+    let method = method_string.as_bytes().to_vec();
     let match_method = if method == b"HEAD" {
         b"GET".to_vec()
     } else {
         method.clone()
     };
     let uri_string = request.uri().to_string();
+    let request_span = tracing::info_span!(
+        target: "http_lisp.server",
+        "http.request",
+        request_id,
+        method = %method_string,
+        uri = %uri_string,
+    );
+    let trace_span_id = request_span
+        .id()
+        .map(|id| id.into_u64())
+        .unwrap_or_default();
+    tracing::info!(target: "http_lisp.server", parent: &request_span, "http.request.received");
     let path = request.uri().path().as_bytes().to_vec();
     let query_string = request
         .uri()
@@ -1686,6 +1718,7 @@ async fn handle_http_request(
             let allow = allowed_methods(&route_table, &path, &host);
             if allow.is_empty() {
                 state.inner.total_not_found.fetch_add(1, Ordering::Relaxed);
+                tracing::warn!(target: "http_lisp.routes", parent: &request_span, path = %String::from_utf8_lossy(&path), "http.route.not_found");
                 return simple_response(StatusCode::NOT_FOUND, "not found");
             }
             return simple_response_with_allow(
@@ -1777,6 +1810,7 @@ async fn handle_http_request(
                 match parse_structured_body(body_kind, &body_bytes) {
                     Ok(value) => (body_kind, 0, Vec::new(), Some(value)),
                     Err(_) => {
+                        tracing::warn!(target: "http_lisp.server", parent: &request_span, body_kind, "http.request.body.parse_error");
                         return simple_response(
                             StatusCode::BAD_REQUEST,
                             match body_kind {
@@ -1819,6 +1853,7 @@ async fn handle_http_request(
         route_table_version,
         route_id: route.route_id,
         handler_id: route.handler_id,
+        trace_span_id,
         route_params,
         headers,
         body_kind,
@@ -1839,14 +1874,20 @@ async fn handle_http_request(
     let timeout = Duration::from_millis(state.request_timeout_ms.max(1));
     match tokio::time::timeout(timeout, receiver).await {
         Ok(Ok(response)) => {
+            let status = response.status;
+            tracing::info!(target: "http_lisp.server", parent: &request_span, status, "http.response.sent");
             state.inner.total_responses.fetch_add(1, Ordering::Relaxed);
             response_from_data_for_method(response, &method)
         }
-        Ok(Err(_)) => simple_response(StatusCode::INTERNAL_SERVER_ERROR, "response cancelled"),
+        Ok(Err(_)) => {
+            tracing::error!(target: "http_lisp.server", parent: &request_span, "http.response.cancelled");
+            simple_response(StatusCode::INTERNAL_SERVER_ERROR, "response cancelled")
+        }
         Err(_) => {
             if let Ok(mut responders) = state.inner.responders.lock() {
                 responders.remove(&request_id);
             }
+            tracing::warn!(target: "http_lisp.server", parent: &request_span, "http.request.timeout");
             simple_response(StatusCode::GATEWAY_TIMEOUT, "request timed out")
         }
     }
@@ -2077,6 +2118,7 @@ async fn handle_h3_request(
         route_table_version,
         route_id: route.route_id,
         handler_id: route.handler_id,
+        trace_span_id: 0,
         route_params,
         headers,
         body_kind,
@@ -2270,6 +2312,7 @@ pub unsafe extern "C" fn http_server_start(
         Ok(parsed) => parsed,
         Err(code) => return code,
     };
+    tracing::info!(target: "http_lisp.server", bind = %bind_addr, "http.server.start");
 
     let server_ref = unsafe { &*server };
     if server_ref.inner.running.swap(true, Ordering::SeqCst) {
@@ -2338,6 +2381,7 @@ pub unsafe extern "C" fn http_server_start(
             server_ref.inner.running.store(false, Ordering::SeqCst);
             return HTTP_ERROR_INVALID_ARGUMENT;
         }
+        tracing::info!(target: "http_lisp.http3", bind = %bind_addr, "http.http3.server.start");
         let (h3_shutdown_sender, h3_shutdown_receiver) = oneshot::channel();
         {
             let mut shutdown = match server_ref.shutdown.lock() {
@@ -2694,6 +2738,7 @@ pub unsafe extern "C" fn http_client_request_start(
         .inner
         .next_operation_id
         .fetch_add(1, Ordering::Relaxed);
+    tracing::info!(target: "http_lisp.client", operation_id, "http.client.request.start");
     unsafe {
         out_operation_id.write(operation_id);
     }
@@ -2766,6 +2811,13 @@ pub unsafe extern "C" fn http_client_request_start(
             }
         };
 
+        let client_span = tracing::info_span!(
+            target: "http_lisp.client",
+            "http.client.request",
+            operation_id,
+            method = %method,
+            url = %url,
+        );
         let request_content_type_set = has_content_type_header(&request.headers);
         let mut builder = reqwest_client.request(method, url);
         if request.timeout_ms > 0 {
@@ -2797,6 +2849,7 @@ pub unsafe extern "C" fn http_client_request_start(
                 builder = builder.body(reqwest::Body::wrap_stream(body_stream));
             }
             ResponseBodyData::Structured { body_kind, value } => {
+                tracing::debug!(target: "http_lisp.client", parent: &client_span, body_kind, "http.client.request.body.serialize");
                 match serialize_structured_body(body_kind, &value) {
                     Ok(body) => {
                         if !request_content_type_set {
@@ -2837,6 +2890,7 @@ pub unsafe extern "C" fn http_client_request_start(
         let response = match result {
             Ok(response) => response,
             Err(error) => {
+                tracing::warn!(target: "http_lisp.client", parent: &client_span, error = %error, "http.client.request.error");
                 queue_completion(
                     &inner,
                     CompletionRecord {
@@ -2857,6 +2911,7 @@ pub unsafe extern "C" fn http_client_request_start(
         };
 
         let status = response.status().as_u16();
+        tracing::info!(target: "http_lisp.client", parent: &client_span, status, "http.client.response.received");
         let headers = response
             .headers()
             .iter()
@@ -2947,6 +3002,7 @@ pub unsafe extern "C" fn http_client_request_start(
             match response.bytes().await {
                 Ok(body) => {
                     if let Some(body_kind) = structured_response_kind {
+                        tracing::debug!(target: "http_lisp.client", parent: &client_span, body_kind, "http.client.response.body.parse");
                         match parse_structured_body(body_kind, &body) {
                             Ok(value) => queue_completion(
                                 &inner,
@@ -3394,6 +3450,14 @@ mod tests {
             json_value_size: 0,
             json_member_size: 0,
             json_owned_value_size: 0,
+            trace_value_size: 0,
+            trace_field_size: 0,
+            trace_record_size: 0,
+            trace_owned_record_size: 0,
+            trace_config_size: 0,
+            trace_state_size: 0,
+            trace_emit_event_size: 0,
+            trace_emit_span_size: 0,
         };
 
         let code = unsafe { http_abi_info(&mut info) };
@@ -3415,6 +3479,17 @@ mod tests {
         assert_eq!(info.json_value_size, size_of::<HttpJsonValue>());
         assert_eq!(info.json_member_size, size_of::<HttpJsonMember>());
         assert_eq!(info.json_owned_value_size, size_of::<HttpJsonOwnedValue>());
+        assert_eq!(info.trace_value_size, size_of::<HttpTraceValue>());
+        assert_eq!(info.trace_field_size, size_of::<HttpTraceField>());
+        assert_eq!(info.trace_record_size, size_of::<HttpTraceRecord>());
+        assert_eq!(
+            info.trace_owned_record_size,
+            size_of::<HttpTraceOwnedRecord>()
+        );
+        assert_eq!(info.trace_config_size, size_of::<HttpTraceConfig>());
+        assert_eq!(info.trace_state_size, size_of::<HttpTraceState>());
+        assert_eq!(info.trace_emit_event_size, size_of::<HttpTraceEmitEvent>());
+        assert_eq!(info.trace_emit_span_size, size_of::<HttpTraceEmitSpan>());
     }
 
     #[test]

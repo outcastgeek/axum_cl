@@ -3,24 +3,36 @@
 
 (in-package #:http-lisp)
 
-(defconstant +expected-http-abi-version+ 10)
+(defmacro define-ffi-constant (name value)
+  #+sbcl
+  `(eval-when (:compile-toplevel :load-toplevel :execute)
+     (handler-bind ((sb-ext:defconstant-uneql
+                     (lambda (condition)
+                       (declare (ignore condition))
+                       (invoke-restart 'continue))))
+       (defconstant ,name ,value)))
+  #-sbcl
+  `(defconstant ,name ,value))
 
-(defconstant +http-feature-http1+ (ash 1 0))
-(defconstant +http-feature-http2+ (ash 1 1))
-(defconstant +http-feature-http3+ (ash 1 2))
-(defconstant +http-feature-streaming+ (ash 1 3))
-(defconstant +http-feature-client+ (ash 1 4))
-(defconstant +http-feature-server+ (ash 1 5))
-(defconstant +http-feature-route-tables+ (ash 1 6))
-(defconstant +http-feature-named-routes+ (ash 1 7))
-(defconstant +http-feature-websocket+ (ash 1 8))
-(defconstant +http-feature-json+ (ash 1 9))
-(defconstant +http-feature-cbor+ (ash 1 10))
-(defconstant +http-feature-messagepack+ (ash 1 11))
-(defconstant +http-feature-jsonl+ (ash 1 12))
-(defconstant +http-feature-ndjson+ (ash 1 13))
+(define-ffi-constant +expected-http-abi-version+ 15)
 
-(defconstant +required-http-features+
+(define-ffi-constant +http-feature-http1+ (ash 1 0))
+(define-ffi-constant +http-feature-http2+ (ash 1 1))
+(define-ffi-constant +http-feature-http3+ (ash 1 2))
+(define-ffi-constant +http-feature-streaming+ (ash 1 3))
+(define-ffi-constant +http-feature-client+ (ash 1 4))
+(define-ffi-constant +http-feature-server+ (ash 1 5))
+(define-ffi-constant +http-feature-route-tables+ (ash 1 6))
+(define-ffi-constant +http-feature-named-routes+ (ash 1 7))
+(define-ffi-constant +http-feature-websocket+ (ash 1 8))
+(define-ffi-constant +http-feature-json+ (ash 1 9))
+(define-ffi-constant +http-feature-cbor+ (ash 1 10))
+(define-ffi-constant +http-feature-messagepack+ (ash 1 11))
+(define-ffi-constant +http-feature-jsonl+ (ash 1 12))
+(define-ffi-constant +http-feature-ndjson+ (ash 1 13))
+(define-ffi-constant +http-feature-tracing+ (ash 1 14))
+
+(define-ffi-constant +required-http-features+
   (logior +http-feature-http1+
           +http-feature-http2+
           +http-feature-http3+
@@ -32,49 +44,108 @@
           +http-feature-websocket+
           +http-feature-json+
           +http-feature-cbor+
-          +http-feature-messagepack+
-          +http-feature-jsonl+
-          +http-feature-ndjson+))
+           +http-feature-messagepack+
+           +http-feature-jsonl+
+           +http-feature-ndjson+
+           +http-feature-tracing+))
 
-(defconstant +http-success+ 0)
-(defconstant +http-error-null-pointer+ -1)
-(defconstant +http-error-invalid-argument+ -2)
-(defconstant +http-error-lock-poisoned+ -3)
-(defconstant +http-error-duplicate-route-name+ -4)
-(defconstant +http-error-duplicate-route+ -5)
-(defconstant +http-error-runtime+ -6)
-(defconstant +http-error-already-running+ -7)
-(defconstant +http-error-not-running+ -8)
-(defconstant +http-error-unsupported+ -9)
-(defconstant +http-error-no-request+ 1)
+(define-ffi-constant +http-success+ 0)
+(define-ffi-constant +http-error-null-pointer+ -1)
+(define-ffi-constant +http-error-invalid-argument+ -2)
+(define-ffi-constant +http-error-lock-poisoned+ -3)
+(define-ffi-constant +http-error-duplicate-route-name+ -4)
+(define-ffi-constant +http-error-duplicate-route+ -5)
+(define-ffi-constant +http-error-runtime+ -6)
+(define-ffi-constant +http-error-already-running+ -7)
+(define-ffi-constant +http-error-not-running+ -8)
+(define-ffi-constant +http-error-unsupported+ -9)
+(define-ffi-constant +http-error-no-request+ 1)
 
-(defconstant +http-stream-chunk-data+ 1)
-(defconstant +http-stream-chunk-end+ 2)
-(defconstant +http-stream-chunk-error+ 3)
-(defconstant +http-stream-chunk-cancelled+ 4)
-(defconstant +http-body-none+ 0)
-(defconstant +http-body-buffer+ 1)
-(defconstant +http-body-stream+ 2)
-(defconstant +http-body-websocket+ 3)
-(defconstant +http-body-json+ 4)
-(defconstant +http-body-cbor+ 5)
-(defconstant +http-body-messagepack+ 6)
-(defconstant +http-body-jsonl+ 7)
-(defconstant +http-body-ndjson+ 8)
-(defconstant +http-json-null+ 0)
-(defconstant +http-json-bool+ 1)
-(defconstant +http-json-i64+ 2)
-(defconstant +http-json-u64+ 3)
-(defconstant +http-json-f64+ 4)
-(defconstant +http-json-string+ 5)
-(defconstant +http-json-array+ 6)
-(defconstant +http-json-object+ 7)
-(defconstant +http-websocket-message-text+ 1)
-(defconstant +http-websocket-message-binary+ 2)
-(defconstant +http-websocket-message-ping+ 3)
-(defconstant +http-websocket-message-pong+ 4)
-(defconstant +http-websocket-message-close+ 5)
-(defconstant +http-websocket-message-error+ 6)
+(define-ffi-constant +http-stream-chunk-data+ 1)
+(define-ffi-constant +http-stream-chunk-end+ 2)
+(define-ffi-constant +http-stream-chunk-error+ 3)
+(define-ffi-constant +http-stream-chunk-cancelled+ 4)
+(define-ffi-constant +http-body-none+ 0)
+(define-ffi-constant +http-body-buffer+ 1)
+(define-ffi-constant +http-body-stream+ 2)
+(define-ffi-constant +http-body-websocket+ 3)
+(define-ffi-constant +http-body-json+ 4)
+(define-ffi-constant +http-body-cbor+ 5)
+(define-ffi-constant +http-body-messagepack+ 6)
+(define-ffi-constant +http-body-jsonl+ 7)
+(define-ffi-constant +http-body-ndjson+ 8)
+(define-ffi-constant +http-json-null+ 0)
+(define-ffi-constant +http-json-bool+ 1)
+(define-ffi-constant +http-json-i64+ 2)
+(define-ffi-constant +http-json-u64+ 3)
+(define-ffi-constant +http-json-f64+ 4)
+(define-ffi-constant +http-json-string+ 5)
+(define-ffi-constant +http-json-array+ 6)
+(define-ffi-constant +http-json-object+ 7)
+(define-ffi-constant +http-websocket-message-text+ 1)
+(define-ffi-constant +http-websocket-message-binary+ 2)
+(define-ffi-constant +http-websocket-message-ping+ 3)
+(define-ffi-constant +http-websocket-message-pong+ 4)
+(define-ffi-constant +http-websocket-message-close+ 5)
+(define-ffi-constant +http-websocket-message-error+ 6)
+
+(define-ffi-constant +http-trace-record-event+ 1)
+(define-ffi-constant +http-trace-record-span-new+ 2)
+(define-ffi-constant +http-trace-record-span-record+ 3)
+(define-ffi-constant +http-trace-record-span-follows-from+ 4)
+(define-ffi-constant +http-trace-record-span-enter+ 5)
+(define-ffi-constant +http-trace-record-span-exit+ 6)
+(define-ffi-constant +http-trace-record-span-close+ 7)
+
+(define-ffi-constant +http-trace-level-trace+ 1)
+(define-ffi-constant +http-trace-level-debug+ 2)
+(define-ffi-constant +http-trace-level-info+ 3)
+(define-ffi-constant +http-trace-level-warn+ 4)
+(define-ffi-constant +http-trace-level-error+ 5)
+
+(define-ffi-constant +http-trace-value-null+ 0)
+(define-ffi-constant +http-trace-value-bool+ 1)
+(define-ffi-constant +http-trace-value-i64+ 2)
+(define-ffi-constant +http-trace-value-u64+ 3)
+(define-ffi-constant +http-trace-value-i128+ 4)
+(define-ffi-constant +http-trace-value-u128+ 5)
+(define-ffi-constant +http-trace-value-f64+ 6)
+(define-ffi-constant +http-trace-value-string+ 7)
+(define-ffi-constant +http-trace-value-bytes+ 8)
+(define-ffi-constant +http-trace-value-debug+ 9)
+(define-ffi-constant +http-trace-value-error+ 10)
+(define-ffi-constant +http-trace-value-array+ 11)
+(define-ffi-constant +http-trace-value-object+ 12)
+
+(define-ffi-constant +http-trace-overflow-drop-newest+ 1)
+(define-ffi-constant +http-trace-overflow-drop-oldest+ 2)
+(define-ffi-constant +http-trace-overflow-block+ 3)
+
+(define-ffi-constant +http-trace-fmt-off+ 0)
+(define-ffi-constant +http-trace-fmt-full+ 1)
+(define-ffi-constant +http-trace-fmt-compact+ 2)
+(define-ffi-constant +http-trace-fmt-pretty+ 3)
+(define-ffi-constant +http-trace-fmt-json+ 4)
+
+(define-ffi-constant +http-trace-fmt-output-stderr+ 1)
+(define-ffi-constant +http-trace-fmt-output-queue+ 2)
+(define-ffi-constant +http-trace-fmt-output-both+ 3)
+
+(define-ffi-constant +http-trace-capture-events+ (ash 1 0))
+(define-ffi-constant +http-trace-capture-span-new+ (ash 1 1))
+(define-ffi-constant +http-trace-capture-span-record+ (ash 1 2))
+(define-ffi-constant +http-trace-capture-follows-from+ (ash 1 3))
+(define-ffi-constant +http-trace-capture-enter+ (ash 1 4))
+(define-ffi-constant +http-trace-capture-exit+ (ash 1 5))
+(define-ffi-constant +http-trace-capture-close+ (ash 1 6))
+(define-ffi-constant +http-trace-capture-all+
+  (logior +http-trace-capture-events+
+          +http-trace-capture-span-new+
+          +http-trace-capture-span-record+
+          +http-trace-capture-follows-from+
+          +http-trace-capture-enter+
+          +http-trace-capture-exit+
+          +http-trace-capture-close+))
 
 (cffi:defcstruct byte-slice
   (ptr :pointer)
@@ -113,6 +184,93 @@
   (value (:struct http-json-value))
   (owner :pointer))
 
+(cffi:defcstruct http-trace-value
+  (kind :uint8)
+  (bool-value :uint8)
+  (i64-value :int64)
+  (u64-value :uint64)
+  (i128-high :uint64)
+  (i128-low :uint64)
+  (u128-high :uint64)
+  (u128-low :uint64)
+  (f64-value :double)
+  (bytes (:struct byte-slice))
+  (elements :pointer)
+  (element-count :size)
+  (members :pointer)
+  (member-count :size))
+
+(cffi:defcstruct http-trace-field
+  (name (:struct byte-slice))
+  (value (:struct http-trace-value)))
+
+(cffi:defcstruct http-trace-record
+  (record-id :uint64)
+  (record-kind :uint8)
+  (level :uint8)
+  (unix-time-nanos :uint64)
+  (monotonic-nanos :uint64)
+  (elapsed-nanos :uint64)
+  (thread-id :uint64)
+  (thread-name (:struct byte-slice))
+  (target (:struct byte-slice))
+  (name (:struct byte-slice))
+  (module-path (:struct byte-slice))
+  (file (:struct byte-slice))
+  (line :uint32)
+  (span-id :uint64)
+  (parent-span-id :uint64)
+  (follows-span-id :uint64)
+  (fields :pointer)
+  (field-count :size)
+  (current-spans :pointer)
+  (current-span-count :size))
+
+(cffi:defcstruct http-trace-owned-record
+  (record (:struct http-trace-record))
+  (owner :pointer))
+
+(cffi:defcstruct http-trace-config
+  (filter (:struct byte-slice))
+  (env-var (:struct byte-slice))
+  (regex :uint8)
+  (capacity :size)
+  (overflow-policy :uint8)
+  (capture-mask :uint64)
+  (include-current-spans :uint8)
+  (fmt-mode :uint8)
+  (fmt-output :uint8))
+
+(cffi:defcstruct http-trace-state
+  (installed :uint8)
+  (running :uint8)
+  (queued-records :size)
+  (capacity :size)
+  (overflow-policy :uint8)
+  (fmt-mode :uint8)
+  (fmt-output :uint8)
+  (total-records :uint64)
+  (dropped-records :uint64)
+  (dropped-newest :uint64)
+  (dropped-oldest :uint64))
+
+(cffi:defcstruct http-trace-emit-event
+  (level :uint8)
+  (target (:struct byte-slice))
+  (name (:struct byte-slice))
+  (parent-span-id :uint64)
+  (fields :pointer)
+  (field-count :size))
+
+(cffi:defcstruct http-trace-emit-span
+  (level :uint8)
+  (target (:struct byte-slice))
+  (name (:struct byte-slice))
+  (parent-span-id :uint64)
+  (follows-span-id :uint64)
+  (fields :pointer)
+  (field-count :size))
+
 (cffi:defcstruct http-abi-info
   (abi-version :uint32)
   (feature-flags :uint64)
@@ -127,7 +285,15 @@
   (completion-size :size)
   (json-value-size :size)
   (json-member-size :size)
-  (json-owned-value-size :size))
+  (json-owned-value-size :size)
+  (trace-value-size :size)
+  (trace-field-size :size)
+  (trace-record-size :size)
+  (trace-owned-record-size :size)
+  (trace-config-size :size)
+  (trace-state-size :size)
+  (trace-emit-event-size :size)
+  (trace-emit-span-size :size))
 
 (cffi:defcstruct http-route-param
   (name (:struct byte-slice))
@@ -146,6 +312,7 @@
   (route-table-version :uint64)
   (route-id :uint64)
   (handler-id :uint64)
+  (trace-span-id :uint64)
   (route-params :pointer)
   (route-param-count :size)
   (headers :pointer)
@@ -261,6 +428,24 @@
 (cffi:defcfun ("http_websocket_poll" %http-websocket-poll) :int32 (websocket-id :uint64) (out :pointer))
 (cffi:defcfun ("http_websocket_wait" %http-websocket-wait) :int32 (websocket-id :uint64) (timeout-ms :uint64) (out :pointer))
 (cffi:defcfun ("http_websocket_message_free" %http-websocket-message-free) :void (message :pointer))
+(cffi:defcfun ("http_tracing_install" %http-tracing-install) :int32 (config :pointer))
+(cffi:defcfun ("http_tracing_configure" %http-tracing-configure) :int32 (config :pointer))
+(cffi:defcfun ("http_tracing_stop" %http-tracing-stop) :int32)
+(cffi:defcfun ("http_tracing_state" %http-tracing-state) :int32 (out :pointer))
+(cffi:defcfun ("http_tracing_set_filter" %http-tracing-set-filter) :int32 (filter :pointer) (regex :uint8))
+(cffi:defcfun ("http_trace_poll" %http-trace-poll) :int32 (out :pointer))
+(cffi:defcfun ("http_trace_wait" %http-trace-wait) :int32 (timeout-ms :uint64) (out :pointer))
+(cffi:defcfun ("http_trace_output_poll" %http-trace-output-poll) :int32 (out :pointer))
+(cffi:defcfun ("http_trace_output_wait" %http-trace-output-wait) :int32 (timeout-ms :uint64) (out :pointer))
+(cffi:defcfun ("http_trace_output_free" %http-trace-output-free) :void (output :pointer))
+(cffi:defcfun ("http_trace_record_free" %http-trace-record-free) :void (record :pointer))
+(cffi:defcfun ("http_trace_event" %http-trace-event) :int32 (event :pointer))
+(cffi:defcfun ("http_trace_span_new" %http-trace-span-new) :int32 (span :pointer) (out-span :pointer))
+(cffi:defcfun ("http_trace_span_id" %http-trace-span-id) :int32 (span :pointer) (out-span-id :pointer))
+(cffi:defcfun ("http_trace_span_record" %http-trace-span-record) :int32 (span :pointer) (fields :pointer) (field-count :size))
+(cffi:defcfun ("http_trace_span_enter" %http-trace-span-enter) :int32 (span :pointer) (out-entry :pointer))
+(cffi:defcfun ("http_trace_span_exit" %http-trace-span-exit) :int32 (entry :pointer))
+(cffi:defcfun ("http_trace_span_close" %http-trace-span-close) :int32 (span :pointer))
 
 (define-condition http-library-error (error)
   ((message :initarg :message :reader http-condition-message))
@@ -317,7 +502,15 @@
     (completion-size http-completion)
     (json-value-size http-json-value)
     (json-member-size http-json-member)
-    (json-owned-value-size http-json-owned-value)))
+    (json-owned-value-size http-json-owned-value)
+    (trace-value-size http-trace-value)
+    (trace-field-size http-trace-field)
+    (trace-record-size http-trace-record)
+    (trace-owned-record-size http-trace-owned-record)
+    (trace-config-size http-trace-config)
+    (trace-state-size http-trace-state)
+    (trace-emit-event-size http-trace-emit-event)
+    (trace-emit-span-size http-trace-emit-span)))
 
 (defvar *ffi-string-pointers* nil)
 (defvar *ffi-array-pointers* nil)
@@ -383,7 +576,15 @@
         :completion-size (%http-abi-slot info 'completion-size)
         :json-value-size (%http-abi-slot info 'json-value-size)
         :json-member-size (%http-abi-slot info 'json-member-size)
-        :json-owned-value-size (%http-abi-slot info 'json-owned-value-size)))
+        :json-owned-value-size (%http-abi-slot info 'json-owned-value-size)
+        :trace-value-size (%http-abi-slot info 'trace-value-size)
+        :trace-field-size (%http-abi-slot info 'trace-field-size)
+        :trace-record-size (%http-abi-slot info 'trace-record-size)
+        :trace-owned-record-size (%http-abi-slot info 'trace-owned-record-size)
+        :trace-config-size (%http-abi-slot info 'trace-config-size)
+        :trace-state-size (%http-abi-slot info 'trace-state-size)
+        :trace-emit-event-size (%http-abi-slot info 'trace-emit-event-size)
+        :trace-emit-span-size (%http-abi-slot info 'trace-emit-span-size)))
 
 (defun read-http-abi-info ()
   (cffi:with-foreign-object (info '(:struct http-abi-info))
@@ -421,8 +622,14 @@
              :expected-version +expected-http-abi-version+
              :actual-version actual-version
              :missing-features missing-features
-             :size-mismatches size-mismatches))
+              :size-mismatches size-mismatches))
     info))
+
+(defun ensure-http-library ()
+  (if *http-library*
+      (check-http-abi)
+      (load-http-library))
+  *http-library*)
 
 (defun %ffi-byte-vector-to-string (vector)
   (coerce (loop for octet across vector collect (code-char octet)) 'string))
@@ -549,9 +756,9 @@
 (defun %structured-body-kind-p (body-kind)
   (not (null (%structured-body-key body-kind))))
 
-(defconstant +json-i64-min+ (- (ash 1 63)))
-(defconstant +json-i64-max+ (1- (ash 1 63)))
-(defconstant +json-u64-max+ (1- (ash 1 64)))
+(define-ffi-constant +json-i64-min+ (- (ash 1 63)))
+(define-ffi-constant +json-i64-max+ (1- (ash 1 63)))
+(define-ffi-constant +json-u64-max+ (1- (ash 1 64)))
 
 (defun %clear-json-value (json)
   (setf (cffi:foreign-slot-value json '(:struct http-json-value) 'kind) +http-json-null+
@@ -646,8 +853,496 @@
     (t (error 'http-library-error :message (format nil "Unsupported JSON value: ~S" value))))
   json)
 
+(defun %trace-record-kind-key (kind)
+  (case kind
+    (#.+http-trace-record-event+ :event)
+    (#.+http-trace-record-span-new+ :span-new)
+    (#.+http-trace-record-span-record+ :span-record)
+    (#.+http-trace-record-span-follows-from+ :span-follows-from)
+    (#.+http-trace-record-span-enter+ :span-enter)
+    (#.+http-trace-record-span-exit+ :span-exit)
+    (#.+http-trace-record-span-close+ :span-close)
+    (t :unknown)))
+
+(defun %trace-level-key (level)
+  (case level
+    (#.+http-trace-level-trace+ :trace)
+    (#.+http-trace-level-debug+ :debug)
+    (#.+http-trace-level-info+ :info)
+    (#.+http-trace-level-warn+ :warn)
+    (#.+http-trace-level-error+ :error)
+    (t :unknown)))
+
+(defun %trace-level-code (level)
+  (ecase level
+    (:trace +http-trace-level-trace+)
+    (:debug +http-trace-level-debug+)
+    (:info +http-trace-level-info+)
+    (:warn +http-trace-level-warn+)
+    (:error +http-trace-level-error+)))
+
+(defun %trace-overflow-policy-code (policy)
+  (ecase policy
+    (:drop-newest +http-trace-overflow-drop-newest+)
+    (:drop-oldest +http-trace-overflow-drop-oldest+)
+    (:block +http-trace-overflow-block+)))
+
+(defun %trace-fmt-mode-code (mode)
+  (ecase (or mode :off)
+    (:off +http-trace-fmt-off+)
+    (:full +http-trace-fmt-full+)
+    (:compact +http-trace-fmt-compact+)
+    (:pretty +http-trace-fmt-pretty+)
+    (:json +http-trace-fmt-json+)))
+
+(defun %trace-fmt-mode-key (mode)
+  (case mode
+    (#.+http-trace-fmt-off+ :off)
+    (#.+http-trace-fmt-full+ :full)
+    (#.+http-trace-fmt-compact+ :compact)
+    (#.+http-trace-fmt-pretty+ :pretty)
+    (#.+http-trace-fmt-json+ :json)
+    (t :unknown)))
+
+(defun %trace-fmt-output-code (output)
+  (ecase (or output :stderr)
+    (:stderr +http-trace-fmt-output-stderr+)
+    (:queue +http-trace-fmt-output-queue+)
+    (:both +http-trace-fmt-output-both+)))
+
+(defun %trace-fmt-output-key (output)
+  (case output
+    (#.+http-trace-fmt-output-stderr+ :stderr)
+    (#.+http-trace-fmt-output-queue+ :queue)
+    (#.+http-trace-fmt-output-both+ :both)
+    (t :unknown)))
+
+(defun %trace-capture-mask (capture)
+  (cond
+    ((or (null capture) (eq capture :all)) +http-trace-capture-all+)
+    ((eq capture :none) 0)
+    ((integerp capture) capture)
+    (t (loop for item in capture
+             sum (ecase item
+                   (:events +http-trace-capture-events+)
+                   (:spans (logior +http-trace-capture-span-new+
+                                    +http-trace-capture-span-record+
+                                    +http-trace-capture-follows-from+
+                                    +http-trace-capture-enter+
+                                    +http-trace-capture-exit+
+                                    +http-trace-capture-close+))
+                   (:span-new +http-trace-capture-span-new+)
+                   (:span-record +http-trace-capture-span-record+)
+                   (:follows-from +http-trace-capture-follows-from+)
+                   (:enter +http-trace-capture-enter+)
+                   (:exit +http-trace-capture-exit+)
+                   (:close +http-trace-capture-close+))))))
+
+(defun %u128 (high low)
+  (+ (ash high 64) low))
+
+(defun %i128 (high low)
+  (let ((value (%u128 high low)))
+    (if (>= value (ash 1 127))
+        (- value (ash 1 128))
+        value)))
+
+(defun %http-trace-value->lisp (value)
+  (let ((kind (cffi:foreign-slot-value value '(:struct http-trace-value) 'kind)))
+    (cond
+      ((= kind +http-trace-value-null+) :null)
+      ((= kind +http-trace-value-bool+)
+       (not (zerop (cffi:foreign-slot-value value '(:struct http-trace-value) 'bool-value))))
+      ((= kind +http-trace-value-i64+)
+       (cffi:foreign-slot-value value '(:struct http-trace-value) 'i64-value))
+      ((= kind +http-trace-value-u64+)
+       (cffi:foreign-slot-value value '(:struct http-trace-value) 'u64-value))
+      ((= kind +http-trace-value-i128+)
+       (%i128 (cffi:foreign-slot-value value '(:struct http-trace-value) 'i128-high)
+              (cffi:foreign-slot-value value '(:struct http-trace-value) 'i128-low)))
+      ((= kind +http-trace-value-u128+)
+       (%u128 (cffi:foreign-slot-value value '(:struct http-trace-value) 'u128-high)
+              (cffi:foreign-slot-value value '(:struct http-trace-value) 'u128-low)))
+      ((= kind +http-trace-value-f64+)
+       (cffi:foreign-slot-value value '(:struct http-trace-value) 'f64-value))
+      ((or (= kind +http-trace-value-string+)
+           (= kind +http-trace-value-debug+)
+           (= kind +http-trace-value-error+))
+       (%byte-slice->string (cffi:foreign-slot-pointer value '(:struct http-trace-value) 'bytes)))
+      ((= kind +http-trace-value-bytes+)
+       (let* ((slice (cffi:foreign-slot-pointer value '(:struct http-trace-value) 'bytes))
+              (pointer (cffi:foreign-slot-value slice '(:struct byte-slice) 'ptr))
+              (length (cffi:foreign-slot-value slice '(:struct byte-slice) 'len))
+              (bytes (make-array length :element-type '(unsigned-byte 8))))
+         (unless (or (cffi:null-pointer-p pointer) (zerop length))
+           (loop for index below length
+                 do (setf (aref bytes index) (cffi:mem-aref pointer :uchar index))))
+         bytes))
+      ((= kind +http-trace-value-array+)
+       (let* ((count (cffi:foreign-slot-value value '(:struct http-trace-value) 'element-count))
+              (elements (cffi:foreign-slot-value value '(:struct http-trace-value) 'elements))
+              (values (make-array count)))
+         (loop for index below count
+               for element = (cffi:mem-aptr elements '(:struct http-trace-value) index)
+               do (setf (aref values index) (%http-trace-value->lisp element)))
+         values))
+      ((= kind +http-trace-value-object+)
+       (%copy-trace-fields (cffi:foreign-slot-value value '(:struct http-trace-value) 'members)
+                           (cffi:foreign-slot-value value '(:struct http-trace-value) 'member-count)))
+      (t (error 'http-library-error :message (format nil "Unknown trace ABI value kind: ~A" kind))))))
+
+(defun %copy-trace-fields (pointer count)
+  (let ((fields (make-hash-table :test 'equal)))
+    (loop for index below count
+          for field = (cffi:mem-aptr pointer '(:struct http-trace-field) index)
+          for name = (%byte-slice->string (cffi:foreign-slot-pointer field '(:struct http-trace-field) 'name))
+          for value = (%http-trace-value->lisp (cffi:foreign-slot-pointer field '(:struct http-trace-field) 'value))
+          do (setf (gethash name fields) value))
+    fields))
+
+(defun trace-record->hash-table (owned-record)
+  (let* ((record (cffi:foreign-slot-pointer owned-record '(:struct http-trace-owned-record) 'record))
+         (field-pointer (cffi:foreign-slot-value record '(:struct http-trace-record) 'fields))
+         (field-count (cffi:foreign-slot-value record '(:struct http-trace-record) 'field-count))
+         (span-pointer (cffi:foreign-slot-value record '(:struct http-trace-record) 'current-spans))
+         (span-count (cffi:foreign-slot-value record '(:struct http-trace-record) 'current-span-count))
+         (spans (make-array span-count))
+         (map (make-hash-table :test 'eq)))
+    (loop for index below span-count
+          do (setf (aref spans index) (cffi:mem-aref span-pointer :uint64 index)))
+    (setf (gethash :record-id map) (cffi:foreign-slot-value record '(:struct http-trace-record) 'record-id)
+          (gethash :kind map) (%trace-record-kind-key (cffi:foreign-slot-value record '(:struct http-trace-record) 'record-kind))
+          (gethash :level map) (%trace-level-key (cffi:foreign-slot-value record '(:struct http-trace-record) 'level))
+          (gethash :unix-time-nanos map) (cffi:foreign-slot-value record '(:struct http-trace-record) 'unix-time-nanos)
+          (gethash :monotonic-nanos map) (cffi:foreign-slot-value record '(:struct http-trace-record) 'monotonic-nanos)
+          (gethash :elapsed-nanos map) (cffi:foreign-slot-value record '(:struct http-trace-record) 'elapsed-nanos)
+          (gethash :thread-id map) (cffi:foreign-slot-value record '(:struct http-trace-record) 'thread-id)
+          (gethash :thread-name map) (%byte-slice->string (cffi:foreign-slot-pointer record '(:struct http-trace-record) 'thread-name))
+          (gethash :target map) (%byte-slice->string (cffi:foreign-slot-pointer record '(:struct http-trace-record) 'target))
+          (gethash :name map) (%byte-slice->string (cffi:foreign-slot-pointer record '(:struct http-trace-record) 'name))
+          (gethash :module-path map) (%byte-slice->string (cffi:foreign-slot-pointer record '(:struct http-trace-record) 'module-path))
+          (gethash :file map) (%byte-slice->string (cffi:foreign-slot-pointer record '(:struct http-trace-record) 'file))
+          (gethash :line map) (cffi:foreign-slot-value record '(:struct http-trace-record) 'line)
+          (gethash :span-id map) (cffi:foreign-slot-value record '(:struct http-trace-record) 'span-id)
+          (gethash :parent-span-id map) (cffi:foreign-slot-value record '(:struct http-trace-record) 'parent-span-id)
+          (gethash :follows-span-id map) (cffi:foreign-slot-value record '(:struct http-trace-record) 'follows-span-id)
+          (gethash :fields map) (%copy-trace-fields field-pointer field-count)
+          (gethash :current-spans map) spans)
+    map))
+
+(define-ffi-constant +trace-i64-min+ (- (ash 1 63)))
+(define-ffi-constant +trace-i64-max+ (1- (ash 1 63)))
+(define-ffi-constant +trace-u64-max+ (1- (ash 1 64)))
+(define-ffi-constant +trace-i128-min+ (- (ash 1 127)))
+(define-ffi-constant +trace-i128-max+ (1- (ash 1 127)))
+(define-ffi-constant +trace-u128-max+ (1- (ash 1 128)))
+
+(defun %clear-trace-value (value)
+  (setf (cffi:foreign-slot-value value '(:struct http-trace-value) 'kind) +http-trace-value-null+
+        (cffi:foreign-slot-value value '(:struct http-trace-value) 'bool-value) 0
+        (cffi:foreign-slot-value value '(:struct http-trace-value) 'i64-value) 0
+        (cffi:foreign-slot-value value '(:struct http-trace-value) 'u64-value) 0
+        (cffi:foreign-slot-value value '(:struct http-trace-value) 'i128-high) 0
+        (cffi:foreign-slot-value value '(:struct http-trace-value) 'i128-low) 0
+        (cffi:foreign-slot-value value '(:struct http-trace-value) 'u128-high) 0
+        (cffi:foreign-slot-value value '(:struct http-trace-value) 'u128-low) 0
+        (cffi:foreign-slot-value value '(:struct http-trace-value) 'f64-value) 0d0
+        (cffi:foreign-slot-value value '(:struct http-trace-value) 'elements) (cffi:null-pointer)
+        (cffi:foreign-slot-value value '(:struct http-trace-value) 'element-count) 0
+        (cffi:foreign-slot-value value '(:struct http-trace-value) 'members) (cffi:null-pointer)
+        (cffi:foreign-slot-value value '(:struct http-trace-value) 'member-count) 0)
+  (%set-byte-slice-bytes (cffi:foreign-slot-pointer value '(:struct http-trace-value) 'bytes) #())
+  value)
+
+(defun %split-u128 (value)
+  (values (ldb (byte 64 64) value)
+          (ldb (byte 64 0) value)))
+
+(defun %trace-object-key (key)
+  (unless (stringp key)
+    (error 'http-library-error :message "Trace object keys must be strings."))
+  key)
+
+(defun %fill-trace-array (value elements count element-at)
+  (declare (ignore elements))
+  (let ((element-pointer (if (zerop count)
+                             (cffi:null-pointer)
+                             (cffi:foreign-alloc '(:struct http-trace-value) :count count))))
+    (unless (zerop count)
+      (push element-pointer *ffi-array-pointers*)
+      (loop for index below count
+            for element-value = (cffi:mem-aptr element-pointer '(:struct http-trace-value) index)
+            do (%fill-trace-value (funcall element-at index) element-value)))
+    (setf (cffi:foreign-slot-value value '(:struct http-trace-value) 'kind) +http-trace-value-array+
+          (cffi:foreign-slot-value value '(:struct http-trace-value) 'elements) element-pointer
+          (cffi:foreign-slot-value value '(:struct http-trace-value) 'element-count) count)))
+
+(defun %fill-trace-object (value table)
+  (let* ((count (hash-table-count table))
+         (field-pointer (if (zerop count)
+                            (cffi:null-pointer)
+                            (cffi:foreign-alloc '(:struct http-trace-field) :count count))))
+    (unless (zerop count)
+      (push field-pointer *ffi-array-pointers*)
+      (let ((index 0))
+        (maphash (lambda (key field-value)
+                   (let ((field (cffi:mem-aptr field-pointer '(:struct http-trace-field) index)))
+                     (%set-byte-slice (cffi:foreign-slot-pointer field '(:struct http-trace-field) 'name)
+                                      (%trace-object-key key))
+                     (%fill-trace-value field-value (cffi:foreign-slot-pointer field '(:struct http-trace-field) 'value))
+                     (incf index)))
+                 table)))
+    (setf (cffi:foreign-slot-value value '(:struct http-trace-value) 'kind) +http-trace-value-object+
+          (cffi:foreign-slot-value value '(:struct http-trace-value) 'members) field-pointer
+          (cffi:foreign-slot-value value '(:struct http-trace-value) 'member-count) count)))
+
+(defun %fill-trace-value (lisp-value value)
+  (%clear-trace-value value)
+  (cond
+    ((eq lisp-value :null)
+     (setf (cffi:foreign-slot-value value '(:struct http-trace-value) 'kind) +http-trace-value-null+))
+    ((eq lisp-value t)
+     (setf (cffi:foreign-slot-value value '(:struct http-trace-value) 'kind) +http-trace-value-bool+
+           (cffi:foreign-slot-value value '(:struct http-trace-value) 'bool-value) 1))
+    ((null lisp-value)
+     (setf (cffi:foreign-slot-value value '(:struct http-trace-value) 'kind) +http-trace-value-bool+))
+    ((integerp lisp-value)
+     (cond
+       ((<= +trace-i64-min+ lisp-value +trace-i64-max+)
+        (setf (cffi:foreign-slot-value value '(:struct http-trace-value) 'kind) +http-trace-value-i64+
+              (cffi:foreign-slot-value value '(:struct http-trace-value) 'i64-value) lisp-value))
+       ((<= 0 lisp-value +trace-u64-max+)
+        (setf (cffi:foreign-slot-value value '(:struct http-trace-value) 'kind) +http-trace-value-u64+
+              (cffi:foreign-slot-value value '(:struct http-trace-value) 'u64-value) lisp-value))
+       ((<= +trace-i128-min+ lisp-value +trace-i128-max+)
+        (let ((unsigned (if (minusp lisp-value) (+ lisp-value (ash 1 128)) lisp-value)))
+          (multiple-value-bind (high low) (%split-u128 unsigned)
+            (setf (cffi:foreign-slot-value value '(:struct http-trace-value) 'kind) +http-trace-value-i128+
+                  (cffi:foreign-slot-value value '(:struct http-trace-value) 'i128-high) high
+                  (cffi:foreign-slot-value value '(:struct http-trace-value) 'i128-low) low))))
+       ((<= 0 lisp-value +trace-u128-max+)
+        (multiple-value-bind (high low) (%split-u128 lisp-value)
+          (setf (cffi:foreign-slot-value value '(:struct http-trace-value) 'kind) +http-trace-value-u128+
+                (cffi:foreign-slot-value value '(:struct http-trace-value) 'u128-high) high
+                (cffi:foreign-slot-value value '(:struct http-trace-value) 'u128-low) low)))
+       (t (error 'http-library-error :message "Trace integers must fit in signed or unsigned 128-bit range."))))
+    ((floatp lisp-value)
+     (setf (cffi:foreign-slot-value value '(:struct http-trace-value) 'kind) +http-trace-value-f64+
+           (cffi:foreign-slot-value value '(:struct http-trace-value) 'f64-value) (coerce lisp-value 'double-float)))
+    ((stringp lisp-value)
+     (setf (cffi:foreign-slot-value value '(:struct http-trace-value) 'kind) +http-trace-value-string+)
+     (%set-byte-slice (cffi:foreign-slot-pointer value '(:struct http-trace-value) 'bytes) lisp-value))
+    ((typep lisp-value '(vector (unsigned-byte 8)))
+     (setf (cffi:foreign-slot-value value '(:struct http-trace-value) 'kind) +http-trace-value-bytes+)
+     (%set-byte-slice-bytes (cffi:foreign-slot-pointer value '(:struct http-trace-value) 'bytes) lisp-value))
+    ((hash-table-p lisp-value)
+     (%fill-trace-object value lisp-value))
+    ((vectorp lisp-value)
+     (%fill-trace-array value lisp-value (length lisp-value) (lambda (index) (aref lisp-value index))))
+    ((consp lisp-value)
+     (%fill-trace-array value lisp-value (%proper-list-length lisp-value) (lambda (index) (nth index lisp-value))))
+    (t (error 'http-library-error :message (format nil "Unsupported trace value: ~S" lisp-value))))
+  value)
+
+(defun %trace-field-name (name)
+  (etypecase name
+    (string name)
+    (keyword (string-downcase (symbol-name name)))
+    (symbol (string-downcase (symbol-name name)))))
+
+(defun %trace-field-pairs (fields)
+  (cond
+    ((null fields) nil)
+    ((hash-table-p fields)
+     (let (pairs)
+       (maphash (lambda (key value)
+                  (push (cons (%trace-field-name key) value) pairs))
+                fields)
+       (nreverse pairs)))
+    ((and (listp fields) (every #'consp fields))
+     (mapcar (lambda (pair) (cons (%trace-field-name (car pair)) (cdr pair))) fields))
+    ((listp fields)
+     (loop for (name value) on fields by #'cddr
+           collect (cons (%trace-field-name name) value)))
+    (t (error 'http-library-error :message "Trace fields must be a hash table, plist, or alist."))))
+
+(defun trace-fields (&rest pairs)
+  (let ((fields (make-hash-table :test 'equal)))
+    (loop for (name value) on pairs by #'cddr
+          do (setf (gethash (%trace-field-name name) fields) value))
+    fields))
+
+(defun %fill-trace-fields (fields)
+  (let* ((pairs (%trace-field-pairs fields))
+         (count (length pairs))
+         (field-pointer (if (zerop count)
+                            (cffi:null-pointer)
+                            (cffi:foreign-alloc '(:struct http-trace-field) :count count))))
+    (unless (zerop count)
+      (push field-pointer *ffi-array-pointers*)
+      (loop for (name . value) in pairs
+            for index from 0
+            for field = (cffi:mem-aptr field-pointer '(:struct http-trace-field) index)
+            do (progn
+                 (%set-byte-slice (cffi:foreign-slot-pointer field '(:struct http-trace-field) 'name) name)
+                 (%fill-trace-value value (cffi:foreign-slot-pointer field '(:struct http-trace-field) 'value)))))
+    (values field-pointer count)))
+
+(defun %call-with-trace-field-array (fields thunk)
+  (let ((*ffi-string-pointers* nil)
+        (*ffi-buffer-pointers* nil)
+        (*ffi-array-pointers* nil))
+    (unwind-protect
+         (multiple-value-bind (field-pointer field-count) (%fill-trace-fields fields)
+           (funcall thunk field-pointer field-count))
+      (dolist (pointer *ffi-string-pointers*) (cffi:foreign-string-free pointer))
+      (dolist (pointer *ffi-buffer-pointers*) (cffi:foreign-free pointer))
+      (dolist (pointer *ffi-array-pointers*) (cffi:foreign-free pointer)))))
+
+(defun ffi-tracing-install (&key (filter "info") env-var regex (capacity 16384) (overflow-policy :drop-newest) (capture :all) include-current-spans fmt (fmt-output :stderr))
+  (ensure-http-library)
+  (let ((*ffi-string-pointers* nil))
+    (unwind-protect
+         (cffi:with-foreign-object (config '(:struct http-trace-config))
+           (%set-byte-slice (cffi:foreign-slot-pointer config '(:struct http-trace-config) 'filter) (or filter ""))
+           (%set-byte-slice (cffi:foreign-slot-pointer config '(:struct http-trace-config) 'env-var) (or env-var ""))
+           (setf (cffi:foreign-slot-value config '(:struct http-trace-config) 'regex) (if regex 1 0)
+                 (cffi:foreign-slot-value config '(:struct http-trace-config) 'capacity) capacity
+                  (cffi:foreign-slot-value config '(:struct http-trace-config) 'overflow-policy) (%trace-overflow-policy-code overflow-policy)
+                  (cffi:foreign-slot-value config '(:struct http-trace-config) 'capture-mask) (%trace-capture-mask capture)
+                  (cffi:foreign-slot-value config '(:struct http-trace-config) 'include-current-spans) (if include-current-spans 1 0)
+                  (cffi:foreign-slot-value config '(:struct http-trace-config) 'fmt-mode) (%trace-fmt-mode-code fmt)
+                  (cffi:foreign-slot-value config '(:struct http-trace-config) 'fmt-output) (%trace-fmt-output-code fmt-output))
+           (%ffi-check-http-code (%http-tracing-install config) "http_tracing_install"))
+      (dolist (pointer *ffi-string-pointers*) (cffi:foreign-string-free pointer)))))
+
+(defun ffi-tracing-stop ()
+  (%ffi-check-http-code (%http-tracing-stop) "http_tracing_stop")
+  nil)
+
+(defun %trace-overflow-policy-key (code)
+  (case code
+    (#.+http-trace-overflow-drop-newest+ :drop-newest)
+    (#.+http-trace-overflow-drop-oldest+ :drop-oldest)
+    (#.+http-trace-overflow-block+ :block)
+    (t :unknown)))
+
+(defun ffi-tracing-state ()
+  (ensure-http-library)
+  (cffi:with-foreign-object (state '(:struct http-trace-state))
+    (%ffi-check-http-code (%http-tracing-state state) "http_tracing_state")
+    (list :installed-p (not (zerop (cffi:foreign-slot-value state '(:struct http-trace-state) 'installed)))
+          :running-p (not (zerop (cffi:foreign-slot-value state '(:struct http-trace-state) 'running)))
+          :queued-records (cffi:foreign-slot-value state '(:struct http-trace-state) 'queued-records)
+          :capacity (cffi:foreign-slot-value state '(:struct http-trace-state) 'capacity)
+          :overflow-policy (%trace-overflow-policy-key (cffi:foreign-slot-value state '(:struct http-trace-state) 'overflow-policy))
+          :fmt (%trace-fmt-mode-key (cffi:foreign-slot-value state '(:struct http-trace-state) 'fmt-mode))
+          :fmt-output (%trace-fmt-output-key (cffi:foreign-slot-value state '(:struct http-trace-state) 'fmt-output))
+          :total-records (cffi:foreign-slot-value state '(:struct http-trace-state) 'total-records)
+          :dropped-records (cffi:foreign-slot-value state '(:struct http-trace-state) 'dropped-records)
+          :dropped-newest (cffi:foreign-slot-value state '(:struct http-trace-state) 'dropped-newest)
+          :dropped-oldest (cffi:foreign-slot-value state '(:struct http-trace-state) 'dropped-oldest))))
+
+(defun ffi-tracing-set-filter (filter &key regex)
+  (ensure-http-library)
+  (%with-byte-slice filter
+    (lambda (slice)
+      (%ffi-check-http-code (%http-tracing-set-filter slice (if regex 1 0)) "http_tracing_set_filter")))
+  filter)
+
+(defun %poll-or-wait-trace-record (wait timeout-ms)
+  (ensure-http-library)
+  (cffi:with-foreign-object (record '(:struct http-trace-owned-record))
+    (let ((code (if wait (%http-trace-wait timeout-ms record) (%http-trace-poll record))))
+      (cond
+        ((= code +http-error-no-request+) nil)
+        (t (%ffi-check-http-code code (if wait "http_trace_wait" "http_trace_poll"))
+           (unwind-protect (trace-record->hash-table record)
+             (%http-trace-record-free record)))))))
+
+(defun ffi-trace-poll ()
+  (%poll-or-wait-trace-record nil 0))
+
+(defun ffi-trace-wait (timeout-ms)
+  (%poll-or-wait-trace-record t timeout-ms))
+
+(defun %poll-or-wait-trace-output (wait timeout-ms)
+  (ensure-http-library)
+  (cffi:with-foreign-object (output '(:struct owned-buffer))
+    (let ((code (if wait
+                    (%http-trace-output-wait timeout-ms output)
+                    (%http-trace-output-poll output))))
+      (cond
+        ((= code +http-error-no-request+) nil)
+        (t (%ffi-check-http-code code (if wait "http_trace_output_wait" "http_trace_output_poll"))
+           (unwind-protect
+                (%ffi-byte-vector-to-string (%owned-buffer->bytes output))
+             (%http-trace-output-free output)))))))
+
+(defun ffi-trace-output-poll ()
+  (%poll-or-wait-trace-output nil 0))
+
+(defun ffi-trace-output-wait (timeout-ms)
+  (%poll-or-wait-trace-output t timeout-ms))
+
+(defun ffi-trace-event (level name &key (target "http_lisp.lisp") parent-span-id fields)
+  (ensure-http-library)
+  (%call-with-trace-field-array
+   fields
+   (lambda (field-pointer field-count)
+     (cffi:with-foreign-object (event '(:struct http-trace-emit-event))
+       (%set-byte-slice (cffi:foreign-slot-pointer event '(:struct http-trace-emit-event) 'target) target)
+       (%set-byte-slice (cffi:foreign-slot-pointer event '(:struct http-trace-emit-event) 'name) name)
+       (setf (cffi:foreign-slot-value event '(:struct http-trace-emit-event) 'level) (%trace-level-code level)
+             (cffi:foreign-slot-value event '(:struct http-trace-emit-event) 'parent-span-id) (or parent-span-id 0)
+             (cffi:foreign-slot-value event '(:struct http-trace-emit-event) 'fields) field-pointer
+             (cffi:foreign-slot-value event '(:struct http-trace-emit-event) 'field-count) field-count)
+       (%ffi-check-http-code (%http-trace-event event) "http_trace_event"))))
+  nil)
+
+(defun ffi-trace-span-new (level name &key (target "http_lisp.lisp") parent-span-id follows-span-id fields)
+  (ensure-http-library)
+  (%call-with-trace-field-array
+   fields
+   (lambda (field-pointer field-count)
+     (cffi:with-foreign-objects ((span '(:struct http-trace-emit-span)) (out :pointer))
+       (%set-byte-slice (cffi:foreign-slot-pointer span '(:struct http-trace-emit-span) 'target) target)
+       (%set-byte-slice (cffi:foreign-slot-pointer span '(:struct http-trace-emit-span) 'name) name)
+       (setf (cffi:foreign-slot-value span '(:struct http-trace-emit-span) 'level) (%trace-level-code level)
+             (cffi:foreign-slot-value span '(:struct http-trace-emit-span) 'parent-span-id) (or parent-span-id 0)
+             (cffi:foreign-slot-value span '(:struct http-trace-emit-span) 'follows-span-id) (or follows-span-id 0)
+             (cffi:foreign-slot-value span '(:struct http-trace-emit-span) 'fields) field-pointer
+             (cffi:foreign-slot-value span '(:struct http-trace-emit-span) 'field-count) field-count)
+       (%ffi-check-http-code (%http-trace-span-new span out) "http_trace_span_new")
+       (cffi:mem-ref out :pointer)))))
+
+(defun ffi-trace-span-id (span-pointer)
+  (cffi:with-foreign-object (span-id :uint64)
+    (%ffi-check-http-code (%http-trace-span-id span-pointer span-id) "http_trace_span_id")
+    (cffi:mem-ref span-id :uint64)))
+
+(defun ffi-trace-span-record (span-pointer fields)
+  (%call-with-trace-field-array
+   fields
+   (lambda (field-pointer field-count)
+     (%ffi-check-http-code (%http-trace-span-record span-pointer field-pointer field-count) "http_trace_span_record")))
+  span-pointer)
+
+(defun ffi-trace-span-enter (span-pointer)
+  (cffi:with-foreign-object (out :pointer)
+    (%ffi-check-http-code (%http-trace-span-enter span-pointer out) "http_trace_span_enter")
+    (cffi:mem-ref out :pointer)))
+
+(defun ffi-trace-span-exit (entry-pointer)
+  (%ffi-check-http-code (%http-trace-span-exit entry-pointer) "http_trace_span_exit")
+  nil)
+
+(defun ffi-trace-span-close (span-pointer)
+  (%ffi-check-http-code (%http-trace-span-close span-pointer) "http_trace_span_close")
+  nil)
+
 (defun ffi-server-new ()
-  (unless *http-library* (load-http-library))
+  (ensure-http-library)
   (cffi:with-foreign-object (out :pointer)
     (%ffi-check-http-code (%http-server-new out) "http_server_new")
     (cffi:mem-ref out :pointer)))
@@ -748,6 +1443,7 @@
           :route-table-version (cffi:foreign-slot-value event '(:struct http-request-event) 'route-table-version)
           :route-id (cffi:foreign-slot-value event '(:struct http-request-event) 'route-id)
           :handler-id (cffi:foreign-slot-value event '(:struct http-request-event) 'handler-id)
+          :trace-span-id (cffi:foreign-slot-value event '(:struct http-request-event) 'trace-span-id)
           :path-params (%copy-route-params param-pointer param-count)
           :headers (%copy-headers header-pointer header-count)
           :body-kind body-kind
@@ -863,7 +1559,7 @@
   response)
 
 (defun ffi-client-new ()
-  (unless *http-library* (load-http-library))
+  (ensure-http-library)
   (cffi:with-foreign-object (out :pointer)
     (%ffi-check-http-code (%http-client-new out) "http_client_new")
     (cffi:mem-ref out :pointer)))
@@ -967,7 +1663,7 @@
   (%poll-or-wait-completion client-pointer t timeout-ms))
 
 (defun ffi-stream-new ()
-  (unless *http-library* (load-http-library))
+  (ensure-http-library)
   (cffi:with-foreign-object (stream-id :uint64)
     (%ffi-check-http-code (%http-stream-new stream-id) "http_stream_new")
     (cffi:mem-ref stream-id :uint64)))

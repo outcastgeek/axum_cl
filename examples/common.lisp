@@ -16,11 +16,85 @@
 (defparameter cl-user::*http-lisp-project-directory*
   (merge-pathnames "../" cl-user::*http-lisp-examples-directory*))
 
+(defparameter cl-user::*http-lisp-example-bridge-ready-p* nil)
+
+(defun cl-user::http-lisp-example-build-rust-bridge ()
+  (format t "~&Building Rust HTTP bridge...~%")
+  (handler-case
+      (progn
+        (uiop:run-program
+         (list "cargo" "build"
+               "--manifest-path" (namestring (merge-pathnames "crates/Cargo.toml" cl-user::*http-lisp-project-directory*))
+               "-p" "http_bridge")
+         :output t
+         :error-output t)
+        t)
+    (condition (condition)
+      (format *error-output* "~&Unable to rebuild the Rust HTTP bridge from this Lisp image: ~A~%" condition)
+      nil)))
+
+(defun cl-user::http-lisp-example-symbol (name &optional (package-name "HTTP-LISP"))
+  (let* ((package (find-package package-name))
+         (symbol (and package (find-symbol name package))))
+    (unless symbol
+      (error "Unable to find ~A symbol ~A." package-name name))
+    symbol))
+
+(defun cl-user::http-lisp-example-abi-mismatch-p (condition)
+  (let ((symbol (and (find-package "HTTP-LISP")
+                     (find-symbol "HTTP-ABI-MISMATCH" "HTTP-LISP"))))
+    (and symbol (typep condition symbol))))
+
+(defun cl-user::http-lisp-example-close-foreign-library (library)
+  (let* ((package (find-package "CFFI"))
+         (symbol (and package (find-symbol "CLOSE-FOREIGN-LIBRARY" package))))
+    (when (and symbol (fboundp symbol))
+      (funcall (symbol-function symbol) library))))
+
+(defun cl-user::http-lisp-example-close-loaded-library ()
+  (let ((symbol (cl-user::http-lisp-example-symbol "*HTTP-LIBRARY*")))
+    (when (and (boundp symbol) (symbol-value symbol))
+      (ignore-errors (cl-user::http-lisp-example-close-foreign-library (symbol-value symbol)))
+      (setf (symbol-value symbol) nil))))
+
+(defun cl-user::http-lisp-example-load-bridge ()
+  (let ((load-library (symbol-function (cl-user::http-lisp-example-symbol "LOAD-HTTP-LIBRARY")))
+        (check-abi (symbol-function (cl-user::http-lisp-example-symbol "CHECK-HTTP-ABI"))))
+    (handler-case
+        (progn
+          (funcall load-library)
+          (funcall check-abi)
+          t)
+      (condition (condition)
+        (if (cl-user::http-lisp-example-abi-mismatch-p condition)
+            (progn
+              (format t "~&Rust HTTP bridge ABI mismatch: ~A~%" condition)
+              (cl-user::http-lisp-example-close-loaded-library)
+              (if (cl-user::http-lisp-example-build-rust-bridge)
+                  (handler-case
+                      (progn
+                        (funcall load-library)
+                        (funcall check-abi)
+                        t)
+                    (condition (condition)
+                      (format *error-output* "~&The Rust HTTP bridge is still not usable: ~A~%" condition)
+                      (format *error-output* "~&Restart SLY/SBCL, load repl.lisp, then load the example again.~%")
+                      nil))
+                  (progn
+                    (format *error-output* "~&Restart SLY/SBCL, load repl.lisp, then load the example again.~%")
+                    nil)))
+            (progn
+              (format *error-output* "~&Unable to load the Rust HTTP bridge: ~A~%" condition)
+              nil))))))
+
 (pushnew cl-user::*http-lisp-project-directory* asdf:*central-registry* :test #'equal)
 (asdf:load-system :axum_cl)
+(setf cl-user::*http-lisp-example-bridge-ready-p* (cl-user::http-lisp-example-load-bridge))
 
 (defpackage #:http-lisp-examples
-  (:use #:cl #:http-lisp))
+  (:use #:cl #:http-lisp)
+  (:export #:*example-server*
+           #:stop-current-example))
 
 (in-package #:http-lisp-examples)
 
@@ -28,6 +102,20 @@
 (defparameter *project-directory* cl-user::*http-lisp-project-directory*)
 (defparameter *examples-tmp-directory*
   (merge-pathnames "examples/tmp/" *project-directory*))
+
+(defvar *example-server* nil)
+(defvar *example-dispatch-thread* nil)
+(defvar *example-dispatch-stop-fn* nil)
+(defvar *example-dispatch-error-fn* nil)
+(defvar *example-cleanup-fn* nil)
+
+(defun example-bridge-ready-p ()
+  cl-user::*http-lisp-example-bridge-ready-p*)
+
+(defun example-bridge-not-ready ()
+  (format *error-output* "~&Example not started because the Rust HTTP bridge is not loaded with a compatible ABI.~%")
+  (format *error-output* "~&Restart SLY/SBCL, load repl.lisp, then load this example again.~%")
+  nil)
 
 (defun byte-vector-to-string (vector)
   (coerce (loop for octet across vector collect (code-char octet)) 'string))
@@ -120,12 +208,146 @@
     (when error
       (error error))))
 
-(defun run-until-interrupted (server &optional thread stop-fn error-fn)
-  (unwind-protect
-       (progn
-         (format t "~&Server running. Press Control-C to stop.~%")
-         (loop (sleep 3600)))
-    (when stop-fn
-      (stop-dispatch-loop thread stop-fn error-fn))
-    (stop-server server)
-    (free-server server)))
+(defun example-env-enabled-p (name)
+  (let ((value (uiop:getenv name)))
+    (and value (not (string= value "")))))
+
+(defun example-repl-mode-p ()
+  (let ((flag (find-symbol "*HTTP-LISP-EXAMPLE-REPL-MODE*" "CL-USER")))
+    (or (example-env-enabled-p "HTTP_LISP_EXAMPLE_REPL")
+        (and flag (boundp flag) (symbol-value flag))
+        (find-package "SLYNK")
+        (find-package "SWANK"))))
+
+(defun stop-current-example ()
+  (when *example-server*
+    (when *example-dispatch-stop-fn*
+      (stop-dispatch-loop *example-dispatch-thread*
+                          *example-dispatch-stop-fn*
+                          *example-dispatch-error-fn*))
+    (stop-server *example-server*)
+    (free-server *example-server*)
+    (when *example-cleanup-fn*
+      (unwind-protect
+           (funcall *example-cleanup-fn*)
+        (setf *example-cleanup-fn* nil)))
+    (setf *example-server* nil
+          *example-dispatch-thread* nil
+          *example-dispatch-stop-fn* nil
+          *example-dispatch-error-fn* nil
+          *example-cleanup-fn* nil)
+    (format t "~&Stopped current example server.~%"))
+  nil)
+
+(defun remember-current-example (server thread stop-fn error-fn &optional cleanup-fn)
+  (stop-current-example)
+  (setf *example-server* server
+        *example-dispatch-thread* thread
+        *example-dispatch-stop-fn* stop-fn
+        *example-dispatch-error-fn* error-fn
+        *example-cleanup-fn* cleanup-fn)
+  server)
+
+(defun run-until-interrupted (server &optional thread stop-fn error-fn cleanup-fn)
+  (remember-current-example server thread stop-fn error-fn cleanup-fn)
+  (if (example-repl-mode-p)
+      (progn
+        (format t "~&Server running. Stop it with: (http-lisp-examples:stop-current-example)~%")
+        server)
+      (unwind-protect
+           (progn
+             (format t "~&Server running. Press Control-C to stop.~%")
+             (loop (sleep 3600)))
+        (stop-current-example))))
+
+(defun hash-table-alist (table)
+  (let (pairs)
+    (maphash (lambda (key value)
+               (push (cons key value) pairs))
+             table)
+    (sort pairs #'string< :key (lambda (pair) (princ-to-string (car pair))))))
+
+(defun printable-trace-value (value)
+  (cond
+    ((hash-table-p value)
+     (mapcar (lambda (pair)
+               (cons (car pair) (printable-trace-value (cdr pair))))
+             (hash-table-alist value)))
+    ((stringp value) value)
+    ((vectorp value)
+     (coerce value 'list))
+    (t value)))
+
+(defun trace-value-summary (value)
+  (let ((*print-pretty* nil)
+        (*print-length* 8)
+        (*print-level* 4))
+    (prin1-to-string (printable-trace-value value))))
+
+(defun trace-fields-summary (fields)
+  (if (and (hash-table-p fields) (plusp (hash-table-count fields)))
+      (with-output-to-string (stream)
+        (loop for (name . value) in (hash-table-alist fields)
+              for first-p = t then nil
+              do (progn
+                   (unless first-p
+                     (write-string ", " stream))
+                   (format stream "~A=~A" name (trace-value-summary value)))))
+      "-"))
+
+(defun trace-span-list (record)
+  (coerce (gethash :current-spans record #()) 'list))
+
+(defun print-trace-record (record &optional (stream *standard-output*))
+  (format stream "~&[typed ~(~A~) ~(~A~)] ~A target=~A span=~A parent=~A follows=~A elapsed-ms=~,3F current=~S fields: ~A~%"
+          (gethash :level record)
+          (gethash :kind record)
+          (gethash :name record)
+          (gethash :target record)
+          (gethash :span-id record)
+          (gethash :parent-span-id record)
+          (gethash :follows-span-id record)
+          (/ (gethash :elapsed-nanos record 0) 1000000.0d0)
+          (trace-span-list record)
+          (trace-fields-summary (gethash :fields record))))
+
+(defun drain-trace-records ()
+  (loop while (poll-trace-record)))
+
+(defun drain-trace-output ()
+  (loop while (poll-trace-output)))
+
+(defun print-captured-rust-trace-output (&key (timeout-ms 0) (stream *standard-output*))
+  (let ((first-output (and (plusp timeout-ms)
+                           (wait-trace-output :timeout-ms timeout-ms))))
+    (when first-output
+      (write-string first-output stream))
+    (loop for output = (poll-trace-output)
+          while output
+          do (write-string output stream))
+    (finish-output stream)))
+
+(defun print-captured-rust-trace-output-if-repl (&key (timeout-ms 0))
+  (when (example-repl-mode-p)
+    (print-captured-rust-trace-output :timeout-ms timeout-ms)))
+
+(defun wait-trace-name (name &key (timeout-ms 2000))
+  (let ((deadline (+ (get-internal-real-time)
+                     (ceiling (* timeout-ms internal-time-units-per-second) 1000))))
+    (loop for record = (wait-trace-record :timeout-ms 100)
+          when (and record (string= (gethash :name record) name))
+            return record
+          when (> (get-internal-real-time) deadline)
+            do (return nil))))
+
+(defun collect-trace-records (&key (timeout-ms 250))
+  (let ((deadline (+ (get-internal-real-time)
+                     (ceiling (* timeout-ms internal-time-units-per-second) 1000)))
+        records)
+    (loop for record = (wait-trace-record :timeout-ms 50)
+          do (when record (push record records))
+          until (> (get-internal-real-time) deadline))
+    (nreverse records)))
+
+(when (example-repl-mode-p)
+  (stop-current-example))

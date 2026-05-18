@@ -25,6 +25,15 @@
 (defclass websocket ()
   ((id :initarg :id :reader websocket-id)))
 
+(defclass trace-span ()
+  ((pointer :initarg :pointer :reader trace-span-pointer)
+   (id :initarg :id :reader trace-span-id)
+   (closed-p :initform nil :accessor trace-span-closed-p)))
+
+(defclass trace-span-entry ()
+  ((pointer :initarg :pointer :reader trace-span-entry-pointer)
+   (closed-p :initform nil :accessor trace-span-entry-closed-p)))
+
 (defclass async-task ()
   ((channel :initarg :channel :reader async-task-channel)
    (server :initarg :server :reader async-task-server)

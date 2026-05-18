@@ -111,7 +111,114 @@
      (client-request-start client method url :headers headers :ndjson ndjson :response-body-mode response-body-mode :timeout-ms 5000))
     (t
      (client-request-start client method url :headers headers :body body :response-body-mode response-body-mode :timeout-ms 5000)))
-  (wait-completion client :timeout-ms 5000))
+   (wait-completion client :timeout-ms 5000))
+
+(defun drain-trace-records ()
+  (loop while (poll-trace-record)))
+
+(defun drain-trace-output ()
+  (loop while (poll-trace-output)))
+
+(defun wait-trace-name (name &key (timeout-ms 5000))
+  (let ((deadline (+ (get-internal-real-time)
+                     (ceiling (* timeout-ms internal-time-units-per-second) 1000))))
+    (loop for record = (wait-trace-record :timeout-ms 100)
+          when (and record (string= (gethash :name record) name))
+            return record
+          when (> (get-internal-real-time) deadline)
+            do (return nil))))
+
+(defun run-tracing-smoke ()
+  (let* ((port 39086)
+         (server nil)
+         (client nil))
+    (unwind-protect
+         (progn
+            (start-tracing :filter "trace" :capacity 4096 :include-current-spans t :fmt :compact :fmt-output :queue)
+            (drain-trace-output)
+            (trace-event :info "lisp.fmt-output" :target "http_lisp.tests")
+            (let ((output (wait-trace-output :timeout-ms 1000)))
+              (smoke-check "tracing-fmt-output"
+                           (and output (search "lisp.fmt-output" output))))
+            (start-tracing :filter "trace" :capacity 4096 :capture :none :fmt :off :fmt-output :queue)
+            (drain-trace-records)
+            (trace-event :info "lisp.capture.none" :target "http_lisp.tests")
+            (smoke-check "tracing-capture-none" (null (wait-trace-record :timeout-ms 100)))
+            (start-tracing :filter "trace" :capacity 4096 :include-current-spans t :fmt :off :fmt-output :queue)
+            (smoke-check "tracing-fmt-state" (eq (getf (tracing-state) :fmt) :off))
+            (drain-trace-records)
+           (trace-event :info "lisp.structured"
+                        :target "http_lisp.tests"
+                        :fields (trace-fields "answer" 42
+                                              "nested" (trace-fields "ok" t)
+                                              "items" (json-array "a" "b")))
+           (let* ((record (wait-trace-name "lisp.structured"))
+                  (fields (and record (gethash :fields record)))
+                  (nested (and fields (gethash "nested" fields))))
+             (smoke-check "tracing-lisp-event"
+                          (and record
+                               (eq (gethash :kind record) :event)
+                               (= (gethash "answer" fields) 42)
+                               (eq (gethash "ok" nested) t))))
+            (with-trace-span ("lisp.span.smoke" :level :info :target "http_lisp.tests"
+                                                :fields (trace-fields "kind" "smoke"))
+              (trace-event :info "lisp.inside-span" :target "http_lisp.tests"))
+            (let ((record (wait-trace-name "lisp.span.smoke")))
+              (smoke-check "tracing-lisp-span" (and record (eq (gethash :kind record) :span-new))))
+            (let ((outer-current-span-id nil))
+              (with-trace-span ("lisp.nested.outer" :level :info :target "http_lisp.tests")
+                (setf outer-current-span-id (current-trace-span-id))
+                (with-trace-span ("lisp.nested.inner" :level :info :target "http_lisp.tests")
+                  (trace-current-span-record (trace-fields "depth" 2))
+                  (trace-event :info "lisp.nested.event" :target "http_lisp.tests")))
+              (let ((outer (wait-trace-name "lisp.nested.outer"))
+                    (inner (wait-trace-name "lisp.nested.inner"))
+                    (event (wait-trace-name "lisp.nested.event")))
+                (smoke-check "tracing-current-span-api"
+                             (and outer outer-current-span-id
+                                  (= outer-current-span-id (gethash :span-id outer))))
+                (smoke-check "tracing-nested-span-parent"
+                             (and outer inner
+                                  (= (gethash :parent-span-id inner)
+                                     (gethash :span-id outer))))
+                (smoke-check "tracing-nested-event-parent"
+                             (and inner event
+                                  (= (gethash :parent-span-id event)
+                                     (gethash :span-id inner))))))
+            (setf server
+                  (start-server
+                   :bind (format nil "127.0.0.1:~A" port)
+                   :routes
+                   (list
+                    (route :get "/trace"
+                           (lambda (request)
+                             (with-current-trace-span (gethash :trace-span-id request)
+                               (trace-event :info "handler.trace"
+                                            :target "http_lisp.tests"
+                                            :fields (trace-fields "request_id" (gethash :request-id request)))
+                               (make-response :body "trace-ok")))
+                           :name :trace))))
+           (setf client (make-client))
+           (sleep 0.2)
+           (let ((response (await-response client :get (request-url port "/trace"))))
+             (smoke-check "tracing-http-response" (string= (response-body-string response) "trace-ok")))
+            (let* ((record (wait-trace-name "http.request.received"))
+                   (current-spans (and record (gethash :current-spans record))))
+              (smoke-check "tracing-rust-request" (not (null record)))
+              (smoke-check "tracing-current-spans"
+                           (and (vectorp current-spans)
+                                (plusp (length current-spans))
+                                (= (gethash :parent-span-id record)
+                                   (aref current-spans (1- (length current-spans)))))))
+            (let ((record (wait-trace-name "handler.trace")))
+             (smoke-check "tracing-lisp-parent"
+                          (and record (plusp (gethash :parent-span-id record))))))
+      (when client
+        (free-client client))
+      (when server
+        (stop-server server)
+        (free-server server))
+      (stop-tracing))))
 
 (defun run-http1-smoke ()
   (let* ((port 39080)
@@ -613,6 +720,7 @@
 (defun run-smoke ()
   (check-http-abi)
   (multiple-value-bind (cert-path key-path) (ensure-test-tls-files)
+    (run-tracing-smoke)
     (run-http1-smoke)
     (run-json-smoke)
     (run-structured-format-smoke)

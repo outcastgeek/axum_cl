@@ -18,6 +18,8 @@ Examples:
   messagepack-api
   jsonl-api
   ndjson-api
+  tracing-basics
+  tracing-http-server
   streaming-response
   streaming-upload
   static-files
@@ -54,13 +56,25 @@ if [ ! -f "$script" ]; then
   exit 2
 fi
 
-if [ ! -e "$project_dir/lib/debug/libhttp_bridge.dylib" ] && \
-   [ ! -e "$project_dir/lib/release/libhttp_bridge.dylib" ] && \
-   [ ! -e "$project_dir/lib/debug/libhttp_bridge.so" ] && \
-   [ ! -e "$project_dir/lib/release/libhttp_bridge.so" ]; then
-  printf 'Building Rust HTTP bridge...\n'
-  cargo build --manifest-path "$project_dir/crates/Cargo.toml" -p http_bridge
-fi
+case "$example" in
+  tracing-*)
+    printf 'Checking Rust HTTP bridge...\n'
+    cargo build --manifest-path "$project_dir/crates/Cargo.toml" -p http_bridge
+    ;;
+  *)
+    if [ ! -e "$project_dir/crates/target/debug/libhttp_bridge.dylib" ] && \
+       [ ! -e "$project_dir/crates/target/release/libhttp_bridge.dylib" ] && \
+       [ ! -e "$project_dir/lib/debug/libhttp_bridge.dylib" ] && \
+       [ ! -e "$project_dir/lib/release/libhttp_bridge.dylib" ] && \
+       [ ! -e "$project_dir/crates/target/debug/libhttp_bridge.so" ] && \
+       [ ! -e "$project_dir/crates/target/release/libhttp_bridge.so" ] && \
+       [ ! -e "$project_dir/lib/debug/libhttp_bridge.so" ] && \
+       [ ! -e "$project_dir/lib/release/libhttp_bridge.so" ]; then
+      printf 'Building Rust HTTP bridge...\n'
+      cargo build --manifest-path "$project_dir/crates/Cargo.toml" -p http_bridge
+    fi
+    ;;
+esac
 
 cd "$project_dir"
 exec sbcl --script "$script"

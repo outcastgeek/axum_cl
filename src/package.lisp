@@ -16,10 +16,11 @@
       #:+http-feature-websocket+
       #:+http-feature-json+
       #:+http-feature-cbor+
-      #:+http-feature-messagepack+
-      #:+http-feature-jsonl+
-      #:+http-feature-ndjson+
-      #:+required-http-features+
+       #:+http-feature-messagepack+
+       #:+http-feature-jsonl+
+       #:+http-feature-ndjson+
+       #:+http-feature-tracing+
+       #:+required-http-features+
     #:+http-websocket-message-text+
     #:+http-websocket-message-binary+
     #:+http-websocket-message-ping+
@@ -41,10 +42,18 @@
    #:http-server-config
    #:http-server-state
    #:http-client-request
-    #:http-completion
-    #:http-stream-chunk
-    #:http-websocket-message
-    #:http-route-spec
+     #:http-completion
+     #:http-stream-chunk
+     #:http-websocket-message
+     #:http-trace-value
+     #:http-trace-field
+     #:http-trace-record
+     #:http-trace-owned-record
+     #:http-trace-config
+     #:http-trace-state
+     #:http-trace-emit-event
+     #:http-trace-emit-span
+     #:http-route-spec
    #:http-route-param
    #:http-library-error
    #:http-library-not-found
@@ -59,9 +68,11 @@
    #:http-abi-actual-version
    #:http-abi-missing-features
    #:http-abi-size-mismatches
-   #:server
-   #:client
-   #:make-server
+    #:server
+    #:client
+    #:trace-span
+    #:trace-span-id
+    #:make-server
    #:make-client
    #:free-client
    #:client-request-start
@@ -116,8 +127,33 @@
    #:stream-cancel
    #:stream-poll
     #:stream-wait
-    #:stream-chunk->lisp-value
-    #:websocket
+     #:stream-chunk->lisp-value
+     #:start-tracing
+     #:stop-tracing
+     #:tracing-state
+     #:tracing-running-p
+     #:tracing-installed-p
+     #:set-tracing-filter
+       #:poll-trace-record
+       #:wait-trace-record
+       #:poll-trace-output
+       #:wait-trace-output
+       #:current-trace-span
+      #:current-trace-span-id
+      #:with-current-trace-span
+      #:start-trace-dispatch
+      #:stop-trace-dispatch
+      #:trace-record->hash-table
+     #:trace-fields
+     #:trace-event
+      #:make-trace-span
+      #:trace-span-record
+      #:trace-current-span-record
+      #:trace-span-enter
+     #:trace-span-exit
+     #:trace-span-close
+     #:with-trace-span
+     #:websocket
     #:websocket-id
     #:request-websocket
     #:accept-websocket
